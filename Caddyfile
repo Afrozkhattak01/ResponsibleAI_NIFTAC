@@ -1,0 +1,19 @@
+# TLS everywhere (security checklist): this pilot has no public DNS name
+# yet, so Caddy issues a self-signed cert from its own internal CA rather
+# than ACME/Let's Encrypt. "tls internal" needs an explicit site address
+# (not a bare ":443" catch-all) so it knows which hostname to generate the
+# certificate for — swap "localhost" below for the admin server's real
+# internal hostname (e.g. ai-monitor.corp.internal) once one exists; Caddy
+# will keep using "tls internal" for it, or switch to real ACME certs
+# automatically if that hostname is a real public-facing domain.
+#
+# Endpoints trust this self-signed cert either by importing Caddy's root
+# CA (the caddy_data volume, under pki/authorities/local/root.crt) via
+# existing GPO/MDM distribution, or — for this pilot — the agent's
+# -insecure-skip-verify flag documents that gap explicitly rather than
+# silently trusting anything.
+localhost {
+	tls internal
+
+	reverse_proxy api:8000
+}

@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "AI Usage Monitor - Browser Engine",
+  "version": "0.1.0",
+  "description": "Internal monitoring: flags organization-sensitive text before it is submitted to browser-based AI tools, per company NDA policy. Detect-only, does not block submission.",
+  "permissions": [
+    "storage"
+  ],
+  "storage": {
+    "managed_schema": "managed_schema.json"
+  },
+  "host_permissions": [
+    "http://127.0.0.1:8734/*",
+    "https://chat.openai.com/*",
+    "https://chatgpt.com/*",
+    "https://claude.ai/*",
+    "https://gemini.google.com/*",
+    "https://copilot.microsoft.com/*",
+    "https://www.perplexity.ai/*",
+    "https://perplexity.ai/*",
+    "https://chat.deepseek.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chat.openai.com/*",
+        "https://chatgpt.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*",
+        "https://chat.deepseek.com/*"
+      ],
+      "js": [
+        "allowlist.js",
+        "capture.js",
+        "messages.js",
+        "content-script.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtGRzGJFILUh+06kVDoJy2ybDgzGtUMwLytM2FjDGutjWVYO2yFAsjdU4w05Q9JRHLybQQEdrD/iZ/gHwD5M8kL4tSQ94qfgcAUzi3vfVoAJkNzSgeOC5M+21i7s+nVvAeTorUuSOC8x/7tc/rHfLNbkBL9cewGqe7rX9e7mWAUMdkt4JadgN28qsUuNJWP5EH+wUGhCUUkowdxWprnD96PYfIVAAzIqnWIBVYdbI2LhJIhyh2cdZUyynlmr8B5qPqexaxsR3WdElNWI/b97boG19iru/XIVMRlNUwGo4GGGUTHQKQ0SggMtv63yld1aiqZ0650OrBha5dFD4NywjrQIDAQAB"
+}

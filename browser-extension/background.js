@@ -1,0 +1,53 @@
+// Background service worker (SRS §2.3a, Implementation Guide §5.5):
+// relays candidate text from content scripts to the local agent's
+// capture API. Does no detection itself — that's the agent's job (the
+// same Stage 1/2 pipeline used by the Local AI Engine).
+//
+// Chrome/Chromium (manifest.json) runs this as a real service worker,
+// where importScripts is how a background script pulls in another file.
+// Firefox (manifest.firefox.json) runs MV3 background scripts as a
+// classic background page instead — no service worker, no importScripts
+// — so manifest.firefox.json lists messages.js ahead of this file in
+// background.scripts and it's already in scope by the time this runs.
+if (typeof importScripts === "function") {
+  importScripts("messages.js");
+}
+
+// Must match the agent's default -capture-addr flag (agent/main.go).
+const CAPTURE_API_URL = "http://127.0.0.1:8734/capture";
+
+// getLocalCaptureToken resolves the shared secret the agent's capture API
+// requires. In a real deployment it always comes from chrome.storage.managed
+// (IT-pushed enterprise policy, see managed_schema.json). chrome.storage.local
+// is a fallback ONLY for local testing on a machine with no enterprise
+// policy infrastructure set up — set it once from this extension's own
+// service worker console:
+//   chrome.storage.local.set({localCaptureToken: "<value from agent.json>"})
+// A real managed-policy value always wins over a local one if both are set.
+function getLocalCaptureToken(callback) {
+  chrome.storage.managed.get(["localCaptureToken"], (managed) => {
+    if (managed.localCaptureToken) {
+      callback(managed.localCaptureToken);
+      return;
+    }
+    chrome.storage.local.get(["localCaptureToken"], (local) => {
+      callback(local.localCaptureToken);
+    });
+  });
+}
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (!AIMonitorMessages.isCandidateTextMessage(message)) return;
+
+  getLocalCaptureToken((token) => {
+    if (!token) {
+      console.warn("AI Usage Monitor: no local capture token configured; capture request will be rejected");
+    }
+
+    fetch(CAPTURE_API_URL, AIMonitorMessages.buildCaptureRequestOptions(message, token)).catch((err) => {
+      // The agent may be briefly unreachable (starting up, etc.) — this is
+      // best-effort relay; there's no local queue on the extension side.
+      console.warn("AI Usage Monitor: failed to reach local agent capture API", err);
+    });
+  });
+});

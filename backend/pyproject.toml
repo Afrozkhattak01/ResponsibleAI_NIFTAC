@@ -1,0 +1,12 @@
+[tool.ruff]
+exclude = [".venv"]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "UP", "RUF"]
+ignore = [
+    "B008", # FastAPI's Depends()-as-default is the documented idiom, not a bug
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"] # long inline JSON test payloads are more readable than wrapped

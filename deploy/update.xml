@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Omaha-format update manifest for self-hosting the browser extension
+  outside the Chrome Web Store (see deploy/README.md's "self-hosted"
+  path). Host this file at a stable internal URL and point
+  ExtensionInstallForcelist's update_url at it.
+
+  Chrome/Edge poll this URL periodically; bump "version" here (matching
+  manifest.json's "version") and update "codebase" every time you ship a
+  new signed .crx, so already-deployed PCs pick up the update automatically.
+-->
+<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+  <app appid="ohldlfldjgbemkfoiopflndbhpbkgmfp">
+    <updatecheck codebase="https://your-internal-host.example.com/ai-usage-monitor-extension.crx"
+                 version="0.1.0" />
+  </app>
+</gupdate>

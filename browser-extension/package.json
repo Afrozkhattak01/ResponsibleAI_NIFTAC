@@ -1,0 +1,9 @@
+{
+  "name": "ai-usage-monitor-browser-extension",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Manifest V3 Browser Engine for the AI Usage Monitoring System",
+  "scripts": {
+    "test": "node --test"
+  }
+}

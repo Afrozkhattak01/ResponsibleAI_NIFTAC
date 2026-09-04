@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: timescale/timescaledb:2.17.2-pg16
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ai_monitor
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    # no "ports:" — keeps Postgres unreachable from outside the Docker network
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:${DB_PASSWORD}@postgres/ai_monitor
+      JWT_SECRET: ${JWT_SECRET}
+      ENROLLMENT_KEY: ${ENROLLMENT_KEY}
+      INSIGHT_LLM_MODEL: ${INSIGHT_LLM_MODEL:-llama3.1:8b}
+    volumes:
+      # Persists the Ed25519 key that signs gazetteer/pull responses
+      # (signing.py) across container recreation — agents pin the public
+      # key at enrollment, so a key that resets on every deploy would break
+      # signature verification for every already-enrolled endpoint.
+      - signing_keys:/app/backend/keys
+    # no "ports:" — only Caddy is reachable from outside the Docker network
+    depends_on:
+      - postgres
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - api
+
+  backup:
+    image: postgres:16
+    environment:
+      PGPASSWORD: ${DB_PASSWORD}
+    volumes:
+      - ./db/backup.sh:/backup.sh:ro
+      - pgbackups:/backups
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    depends_on:
+      - postgres
+
+volumes:
+  pgdata:
+  caddy_data:
+  pgbackups:
+  signing_keys:

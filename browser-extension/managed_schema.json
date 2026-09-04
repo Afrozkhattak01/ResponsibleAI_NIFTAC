@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "localCaptureToken": {
+      "title": "Local capture API shared secret",
+      "description": "Must match this machine's agent-generated local_capture_token (see agent.json's local_capture_token field, %ProgramData%\\AIUsageMonitor\\agent.json on Windows). Pushed per-machine via Chrome enterprise policy (GPO ManagedConfiguration or Intune), never bundled into the extension package.",
+      "type": "string"
+    }
+  }
+}

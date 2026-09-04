@@ -1,0 +1,79 @@
+<!doctype html>
+<html>
+<head><title>Capture Logic Test Harness</title></head>
+<body>
+  <div id="results"></div>
+
+  <p>Decoy hidden textarea (should be ignored):</p>
+  <textarea id="decoy" style="display:none; width:10px; height:10px;">should not be picked</textarea>
+
+  <p>Main chat input:</p>
+  <textarea id="main-input" style="width:500px; height:150px;" placeholder="Type a message..."></textarea>
+
+  <script src="allowlist.js"></script>
+  <script src="capture.js"></script>
+  <script src="messages.js"></script>
+  <script>
+    window.testResults = [];
+    function record(name, pass, detail) {
+      window.testResults.push({ name, pass, detail });
+      const el = document.createElement('div');
+      el.textContent = `${pass ? 'PASS' : 'FAIL'}: ${name}` + (detail ? ` (${detail})` : '');
+      document.getElementById('results').appendChild(el);
+    }
+
+    // A fake config mimicking what allowlist.js would supply for a real site.
+    const fakeConfig = { toolName: 'TestTool', selectors: ['#nonexistent-selector'] };
+
+    // 1. findInputElement should fall through to the generic fallback and
+    //    correctly pick the large VISIBLE textarea over the hidden decoy.
+    const found = AIMonitorCapture.findInputElement(fakeConfig, document);
+    record('findInputElement picks the visible main input over the hidden decoy',
+      found === document.getElementById('main-input'),
+      found ? ('#' + found.id) : 'null');
+
+    // 2. extractText reads the real textarea's live value.
+    found.value = 'please summarize notes for Jane Doe';
+    const text = AIMonitorCapture.extractText(found);
+    record('extractText reads the real textarea value', text === 'please summarize notes for Jane Doe', text);
+
+    // 3. isSubmitKeyEvent + a real keydown event dispatched at the element.
+    let capturedMessage = null;
+    window.chrome = { runtime: { sendMessage: (msg) => { capturedMessage = msg; } } };
+
+    let lastCapture = null;
+    found.addEventListener('keydown', (event) => {
+      if (!AIMonitorCapture.isSubmitKeyEvent(event)) return;
+      const t = AIMonitorCapture.extractText(found);
+      const now = Date.now();
+      if (!AIMonitorCapture.shouldCapture(t, lastCapture, now)) return;
+      lastCapture = { text: t.trim(), time: now };
+      window.chrome.runtime.sendMessage({
+        type: AIMonitorMessages.CANDIDATE_TEXT_TYPE,
+        engine: 'browser',
+        aiTool: fakeConfig.toolName,
+        text: t.trim(),
+      });
+    });
+
+    found.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    record('real Enter keydown triggers a captured message via the actual pipeline',
+      capturedMessage && capturedMessage.text === 'please summarize notes for Jane Doe' && capturedMessage.aiTool === 'TestTool',
+      JSON.stringify(capturedMessage));
+
+    // 4. Shift+Enter must NOT trigger a capture (newline, not submit).
+    capturedMessage = null;
+    found.value = 'a different message';
+    found.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+    record('Shift+Enter does not trigger a capture', capturedMessage === null, JSON.stringify(capturedMessage));
+
+    // 5. buildCaptureRequestBody produces the exact payload the agent expects.
+    const body = AIMonitorMessages.buildCaptureRequestBody({ engine: 'browser', aiTool: 'ChatGPT', text: 'hi' });
+    record('buildCaptureRequestBody maps to the agent\'s snake_case schema',
+      body.engine === 'browser' && body.ai_tool === 'ChatGPT' && body.text === 'hi',
+      JSON.stringify(body));
+
+    window.allTestsPassed = window.testResults.every(r => r.pass);
+  </script>
+</body>
+</html>
