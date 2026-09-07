@@ -17,32 +17,46 @@
     {
       toolName: "ChatGPT",
       hostnames: ["chat.openai.com", "chatgpt.com"],
-      selectors: ["#prompt-textarea", "textarea[data-id]", 'div[contenteditable="true"]'],
+      selectors: [
+        '#prompt-textarea',
+        'div#prompt-textarea[contenteditable="true"]',
+        "textarea[data-id]",
+        'div[contenteditable="true"]',
+      ],
     },
     {
       toolName: "Claude",
       hostnames: ["claude.ai"],
-      selectors: ['div[contenteditable="true"].ProseMirror', 'div[contenteditable="true"]'],
+      selectors: [
+        'div[contenteditable="true"].ProseMirror',
+        'div.ProseMirror[contenteditable="true"]',
+        'div[contenteditable="true"]',
+      ],
     },
     {
       toolName: "Gemini",
       hostnames: ["gemini.google.com"],
-      selectors: ['div.ql-editor[contenteditable="true"]', 'div[contenteditable="true"]'],
+      selectors: [
+        'div.ql-editor[contenteditable="true"]',
+        'div[contenteditable="true"].ql-editor',
+        "rich-textarea textarea",
+        'div[contenteditable="true"]',
+      ],
     },
     {
       toolName: "Microsoft Copilot",
       hostnames: ["copilot.microsoft.com"],
-      selectors: ["textarea#userInput", "textarea"],
+      selectors: ["textarea#userInput", '#searchbox textarea', "textarea"],
     },
     {
       toolName: "Perplexity",
       hostnames: ["www.perplexity.ai", "perplexity.ai"],
-      selectors: ["textarea"],
+      selectors: ["textarea[placeholder]", "textarea"],
     },
     {
       toolName: "DeepSeek",
       hostnames: ["chat.deepseek.com"],
-      selectors: ["textarea"],
+      selectors: ["textarea#chat-input", "textarea"],
     },
   ];
 

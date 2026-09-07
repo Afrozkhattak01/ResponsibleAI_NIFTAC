@@ -25,15 +25,21 @@ const CAPTURE_API_URL = "http://127.0.0.1:8734/capture";
 //   chrome.storage.local.set({localCaptureToken: "<value from agent.json>"})
 // A real managed-policy value always wins over a local one if both are set.
 function getLocalCaptureToken(callback) {
-  chrome.storage.managed.get(["localCaptureToken"], (managed) => {
-    if (managed.localCaptureToken) {
+  try {
+    chrome.storage.managed.get(["localCaptureToken"], (managed) => {
+      if (chrome.runtime.lastError || !managed || !managed.localCaptureToken) {
+        chrome.storage.local.get(["localCaptureToken"], (local) => {
+          callback(local.localCaptureToken);
+        });
+        return;
+      }
       callback(managed.localCaptureToken);
-      return;
-    }
+    });
+  } catch (_) {
     chrome.storage.local.get(["localCaptureToken"], (local) => {
       callback(local.localCaptureToken);
     });
-  });
+  }
 }
 
 chrome.runtime.onMessage.addListener((message) => {
@@ -41,13 +47,29 @@ chrome.runtime.onMessage.addListener((message) => {
 
   getLocalCaptureToken((token) => {
     if (!token) {
-      console.warn("AI Usage Monitor: no local capture token configured; capture request will be rejected");
+      console.error("AI Usage Monitor: no capture token configured — set one with: chrome.storage.local.set({localCaptureToken: '<token from agent.json>'})");
+      return;
     }
 
-    fetch(CAPTURE_API_URL, AIMonitorMessages.buildCaptureRequestOptions(message, token)).catch((err) => {
-      // The agent may be briefly unreachable (starting up, etc.) — this is
-      // best-effort relay; there's no local queue on the extension side.
-      console.warn("AI Usage Monitor: failed to reach local agent capture API", err);
-    });
+    console.log("AI Usage Monitor: relaying capture from %s (%s), %d chars", message.aiTool, message.engine, message.text.length);
+
+    fetch(CAPTURE_API_URL, AIMonitorMessages.buildCaptureRequestOptions(message, token))
+      .then((response) => {
+        if (!response.ok) {
+          console.error("AI Usage Monitor: agent rejected capture — HTTP %d %s (token may be wrong or agent misconfigured)", response.status, response.statusText);
+          return;
+        }
+        return response.json();
+      })
+      .then((data) => {
+        if (data && data.flagged) {
+          console.warn("AI Usage Monitor: TEXT FLAGGED by agent — %s on %s", message.aiTool, message.engine);
+        } else if (data) {
+          console.log("AI Usage Monitor: capture accepted, not flagged");
+        }
+      })
+      .catch((err) => {
+        console.error("AI Usage Monitor: agent unreachable at %s — is the agent running? (%s)", CAPTURE_API_URL, err.message);
+      });
   });
 });

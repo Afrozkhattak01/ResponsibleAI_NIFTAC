@@ -1,11 +1,11 @@
 // Content script (SRS §2.3a, FR2.2): runs only on allow-listed AI domains
 // (enforced by manifest.json's host_permissions/matches, drawn from
 // allowlist.js). Watches the site's input field and relays candidate text
-// to the background service worker just before submission — no detection
-// logic lives here, keeping this thin and easy to review/update centrally.
+// to the background service worker on submission — no detection logic
+// lives here, keeping this thin and easy to review/update centrally.
 (function () {
   const config = AIMonitorAllowlist.getConfigForHostname(location.hostname);
-  if (!config) return; // not an allow-listed AI tool; do nothing
+  if (!config) return;
 
   let inputElement = null;
   let lastCapture = null;
@@ -16,11 +16,9 @@
     return inputElement;
   }
 
-  function handleKeydown(event) {
-    if (!AIMonitorCapture.isSubmitKeyEvent(event)) return;
-
+  function captureAndSend() {
     const target = ensureInputElement();
-    if (!target || (event.target !== target && !target.contains(event.target))) return;
+    if (!target) return;
 
     const text = AIMonitorCapture.extractText(target);
     const now = Date.now();
@@ -35,11 +33,29 @@
     });
   }
 
-  // Event delegation on document (capture phase) so this keeps working
-  // even when the SPA replaces the input element after navigation.
-  document.addEventListener("keydown", handleKeydown, true);
+  function handleKeydown(event) {
+    if (!AIMonitorCapture.isSubmitKeyEvent(event)) return;
+    const target = ensureInputElement();
+    if (!target || (event.target !== target && !target.contains(event.target))) return;
+    captureAndSend();
+  }
 
-  // Chat UIs commonly mount their input box asynchronously; retry until found.
+  function handleClick(event) {
+    const el = event.target.closest('button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="send"], button.send-button, button[type="submit"]');
+    if (!el) return;
+    captureAndSend();
+  }
+
+  function handleSubmit(event) {
+    if (event.target.tagName === "FORM") {
+      captureAndSend();
+    }
+  }
+
+  document.addEventListener("keydown", handleKeydown, true);
+  document.addEventListener("click", handleClick, true);
+  document.addEventListener("submit", handleSubmit, true);
+
   const observer = new MutationObserver(() => ensureInputElement());
   observer.observe(document.documentElement, { childList: true, subtree: true });
   ensureInputElement();
