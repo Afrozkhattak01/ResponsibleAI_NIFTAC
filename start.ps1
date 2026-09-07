@@ -1,0 +1,261 @@
+# ResponsibleAI NIFTAC - One-click startup script
+# Starts the backend (Docker), dashboard (Vite), and agent together.
+# All data persists across restarts via Docker volumes and local cache files.
+#
+# Usage:  .\start.ps1
+# Stop:   .\start.ps1 -Stop
+
+param(
+    [switch]$Stop
+)
+
+$ProjectRoot = $PSScriptRoot
+$AgentDir    = Join-Path $ProjectRoot "agent"
+$DashDir     = Join-Path $ProjectRoot "dashboard"
+$AgentExe    = Join-Path $AgentDir "agent.exe"
+$AgentConfig = Join-Path $AgentDir "testrun\agent.json"
+$EnvFile     = Join-Path $ProjectRoot ".env"
+
+# ---------------------------------------------------------------------------
+# Stop mode
+# ---------------------------------------------------------------------------
+if ($Stop) {
+    Write-Host "`n[*] Stopping all services..." -ForegroundColor Yellow
+
+    # Stop agent
+    $agentProc = Get-Process -Name "agent" -ErrorAction SilentlyContinue
+    if ($agentProc) {
+        Stop-Process -Name "agent" -Force
+        Write-Host "    Agent stopped." -ForegroundColor Gray
+    }
+
+    # Stop Vite dev server (node process serving dashboard)
+    $nodeProcs = Get-Process -Name "node" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path -match "node" }
+    if ($nodeProcs) {
+        $nodeProcs | Stop-Process -Force
+        Write-Host "    Dashboard dev server stopped." -ForegroundColor Gray
+    }
+
+    # Stop Docker containers (keeps volumes intact)
+    Set-Location $ProjectRoot
+    docker compose stop 2>$null
+    Write-Host "    Docker containers stopped (data preserved in volumes)." -ForegroundColor Gray
+    Write-Host "`n[OK] All services stopped. Data is preserved for next run.`n" -ForegroundColor Green
+    exit 0
+}
+
+# ---------------------------------------------------------------------------
+# Startup
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "============================================" -ForegroundColor Cyan
+Write-Host "  ResponsibleAI NIFTAC - System Startup" -ForegroundColor Cyan
+Write-Host "============================================" -ForegroundColor Cyan
+Write-Host ""
+
+# 1. Check prerequisites
+Write-Host "[1/5] Checking prerequisites..." -ForegroundColor Yellow
+
+# Docker
+$dockerOk = $false
+try {
+    docker ps 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $dockerOk = $true }
+} catch {}
+if (-not $dockerOk) {
+    Write-Host "      Docker is not running. Starting Docker Desktop..." -ForegroundColor Gray
+    Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+    Write-Host "      Waiting for Docker to be ready..." -ForegroundColor Gray
+    $retries = 0
+    while ($retries -lt 60) {
+        Start-Sleep -Seconds 3
+        try {
+            docker ps 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $dockerOk = $true; break }
+        } catch {}
+        $retries++
+    }
+    if (-not $dockerOk) {
+        Write-Host "      [ERROR] Docker failed to start after 3 minutes." -ForegroundColor Red
+        exit 1
+    }
+}
+Write-Host "      Docker: OK" -ForegroundColor Green
+
+# Ollama
+$ollamaOk = $false
+try {
+    $resp = Invoke-RestMethod -Uri "http://localhost:11434/api/tags" -ErrorAction Stop
+    $ollamaOk = $true
+} catch {}
+if (-not $ollamaOk) {
+    Write-Host "      Ollama: NOT RUNNING (discovery will not classify AI tools)" -ForegroundColor DarkYellow
+    Write-Host "      Start Ollama and pull a model for full AI tool discovery." -ForegroundColor DarkYellow
+} else {
+    Write-Host "      Ollama: OK" -ForegroundColor Green
+}
+
+# .env file
+if (-not (Test-Path $EnvFile)) {
+    Write-Host "      .env not found, creating from .env.example..." -ForegroundColor Gray
+    Copy-Item (Join-Path $ProjectRoot ".env.example") $EnvFile
+    Write-Host "      [WARNING] Edit .env and set real values for DB_PASSWORD, JWT_SECRET, ENROLLMENT_KEY" -ForegroundColor DarkYellow
+}
+Write-Host "      .env: OK" -ForegroundColor Green
+
+# 2. Start Docker containers (postgres + api)
+Write-Host "`n[2/5] Starting backend (Docker)..." -ForegroundColor Yellow
+Set-Location $ProjectRoot
+docker compose up -d postgres api 2>&1 | Out-Null
+
+# Wait for API to be healthy
+$apiReady = $false
+for ($i = 0; $i -lt 30; $i++) {
+    try {
+        $r = Invoke-WebRequest -Uri "http://localhost:8000/api/v1/endpoints" -UseBasicParsing -ErrorAction Stop
+        if ($r.StatusCode -eq 401 -or $r.StatusCode -eq 200) { $apiReady = $true; break }
+    } catch {
+        if ($_.Exception.Response.StatusCode.value__ -eq 401) { $apiReady = $true; break }
+    }
+    Start-Sleep -Seconds 2
+}
+if ($apiReady) {
+    Write-Host "      Backend API: OK (http://localhost:8000)" -ForegroundColor Green
+} else {
+    Write-Host "      [WARNING] Backend API may not be ready yet." -ForegroundColor DarkYellow
+}
+
+# 3. Check if this is first run (seed needed)
+Write-Host "`n[3/5] Checking database..." -ForegroundColor Yellow
+try {
+    $loginResp = Invoke-WebRequest -Uri "http://localhost:8000/api/v1/auth/login" `
+        -Method POST -ContentType "application/json" `
+        -Body '{"username":"admin","password":"admin123"}' `
+        -UseBasicParsing -ErrorAction Stop
+    Write-Host "      Database has admin account: OK" -ForegroundColor Green
+} catch {
+    $statusCode = $_.Exception.Response.StatusCode.value__
+    if ($statusCode -eq 401) {
+        Write-Host "      Database has admin account (password was changed): OK" -ForegroundColor Green
+    } else {
+        Write-Host "      Seeding database with initial admin account..." -ForegroundColor Gray
+        docker compose exec api python seed_dev.py 2>&1 | Out-Null
+        Write-Host "      Database seeded: admin / admin123" -ForegroundColor Green
+    }
+}
+
+# 4. Start the agent
+Write-Host "`n[4/5] Starting endpoint agent..." -ForegroundColor Yellow
+
+# Build agent if needed
+if (-not (Test-Path $AgentExe)) {
+    Write-Host "      Building agent..." -ForegroundColor Gray
+    Set-Location $AgentDir
+    go build -o agent.exe . 2>&1 | Out-Null
+    Set-Location $ProjectRoot
+}
+
+# Check if agent is already running
+$existingAgent = Get-Process -Name "agent" -ErrorAction SilentlyContinue
+if ($existingAgent) {
+    Write-Host "      Agent already running (PID $($existingAgent.Id))" -ForegroundColor Green
+} else {
+    # Determine Ollama model
+    $ollamaModel = "qwen3:8b"
+    if ($ollamaOk) {
+        try {
+            $models = (Invoke-RestMethod -Uri "http://localhost:11434/api/tags").models
+            $preferred = @("qwen3:8b", "hermes3:latest", "llama3.2:3b", "qwen3:14b")
+            foreach ($m in $preferred) {
+                if ($models.name -contains $m) { $ollamaModel = $m; break }
+            }
+        } catch {}
+    }
+
+    $env:AGENT_SERVER_URL = "http://localhost:8000"
+
+    # Read enrollment key from .env
+    $envContent = Get-Content $EnvFile
+    $enrollKey = ($envContent | Where-Object { $_ -match "^ENROLLMENT_KEY=" }) -replace "^ENROLLMENT_KEY=", ""
+    $env:AGENT_ENROLLMENT_KEY = $enrollKey
+    $env:AGENT_PC_NAME = $env:COMPUTERNAME
+
+    # Create testrun dir if needed
+    $testrunDir = Join-Path $AgentDir "testrun"
+    if (-not (Test-Path $testrunDir)) {
+        New-Item -ItemType Directory -Path $testrunDir -Force | Out-Null
+    }
+
+    $agentArgs = @(
+        "-config", $AgentConfig,
+        "-ollama-model", $ollamaModel,
+        "-interval", "2m"
+    )
+
+    Start-Process -FilePath $AgentExe -ArgumentList $agentArgs -NoNewWindow
+    Start-Sleep -Seconds 2
+    $newAgent = Get-Process -Name "agent" -ErrorAction SilentlyContinue
+    if ($newAgent) {
+        Write-Host "      Agent started (PID $($newAgent.Id), model=$ollamaModel)" -ForegroundColor Green
+
+        # Show enrollment status
+        if (Test-Path $AgentConfig) {
+            $cfg = Get-Content $AgentConfig | ConvertFrom-Json
+            Write-Host "      Endpoint ID: $($cfg.endpoint_id)" -ForegroundColor Gray
+            Write-Host "      Capture token: $($cfg.local_capture_token)" -ForegroundColor Gray
+        }
+    } else {
+        Write-Host "      [WARNING] Agent may not have started." -ForegroundColor DarkYellow
+    }
+}
+
+# 5. Start dashboard dev server
+Write-Host "`n[5/5] Starting dashboard..." -ForegroundColor Yellow
+Set-Location $DashDir
+
+# Check if node_modules exist
+if (-not (Test-Path (Join-Path $DashDir "node_modules"))) {
+    Write-Host "      Installing dashboard dependencies..." -ForegroundColor Gray
+    npm install 2>&1 | Out-Null
+}
+
+# Check if dashboard is already running on port 5173
+$dashRunning = $false
+try {
+    $r = Invoke-WebRequest -Uri "http://localhost:5173" -UseBasicParsing -ErrorAction Stop
+    $dashRunning = $true
+} catch {}
+
+if ($dashRunning) {
+    Write-Host "      Dashboard already running: OK" -ForegroundColor Green
+} else {
+    Start-Process -FilePath "npx" -ArgumentList "vite", "--host" -NoNewWindow -WorkingDirectory $DashDir
+    Start-Sleep -Seconds 4
+    Write-Host "      Dashboard started: OK" -ForegroundColor Green
+}
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+Set-Location $ProjectRoot
+Write-Host ""
+Write-Host "============================================" -ForegroundColor Cyan
+Write-Host "  All services running!" -ForegroundColor Green
+Write-Host "============================================" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "  Dashboard:    http://localhost:5173" -ForegroundColor White
+Write-Host "  Backend API:  http://localhost:8000" -ForegroundColor White
+Write-Host "  Agent:        Running on $env:COMPUTERNAME" -ForegroundColor White
+Write-Host ""
+Write-Host "  Data persistence:" -ForegroundColor White
+Write-Host "    Database:         Docker volume 'responsibleai_niftac_pgdata'" -ForegroundColor Gray
+Write-Host "    Agent config:     agent\testrun\agent.json" -ForegroundColor Gray
+Write-Host "    Discovery cache:  agent\testrun\classification_cache.json" -ForegroundColor Gray
+Write-Host "    Gazetteer cache:  agent\testrun\gazetteer_cache.json" -ForegroundColor Gray
+Write-Host "    Event queue:      agent\testrun\outbox.db" -ForegroundColor Gray
+Write-Host ""
+Write-Host "  Stop all:  .\start.ps1 -Stop" -ForegroundColor DarkYellow
+Write-Host "  Note: 'docker compose down' preserves data." -ForegroundColor Gray
+Write-Host "        'docker compose down -v' DESTROYS data." -ForegroundColor Red
+Write-Host ""
