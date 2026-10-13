@@ -1,3 +1,15 @@
+import pytest
+
+from main import _dashboard_dist
+
+# main.py only mounts the SPA fallback route when the dashboard has been
+# built, so these tests need dashboard/dist (the Docker image has it; the CI
+# backend job and a fresh checkout do not).
+pytestmark = pytest.mark.skipif(
+    not _dashboard_dist.exists(), reason="dashboard/dist not built (run `npm run build` in dashboard/)"
+)
+
+
 async def test_direct_navigation_to_spa_route_serves_index_html(client):
     resp = await client.get("/discovery")
     assert resp.status_code == 200
@@ -12,8 +24,6 @@ async def test_nested_spa_route_serves_index_html(client):
 
 
 async def test_real_built_asset_is_served_as_is(client):
-    from main import _dashboard_dist
-
     js_asset = next((_dashboard_dist / "assets").glob("*.js"))
 
     resp = await client.get(f"/assets/{js_asset.name}")

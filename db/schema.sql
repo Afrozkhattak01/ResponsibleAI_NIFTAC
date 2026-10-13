@@ -51,12 +51,14 @@ CREATE TABLE IF NOT EXISTS endpoints (
     os TEXT NOT NULL CHECK (os IN ('windows', 'macos', 'ubuntu')),
     department_id UUID REFERENCES departments(id),
     logged_in_user TEXT,                        -- identity key for person-level config resolution
-    agent_token_hash TEXT NOT NULL,              -- bearer token, hashed, never stored plaintext
+    agent_token_hash TEXT,                       -- bearer token, hashed, never stored plaintext; NULL = enrollment reset by an admin
     agent_version TEXT,
     last_heartbeat TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_endpoints_department ON endpoints(department_id);
+-- Added after the initial schema (enrollment reset): safe to re-run.
+ALTER TABLE endpoints ALTER COLUMN agent_token_hash DROP NOT NULL;
 
 -- Self-building AI product catalog: fingerprint (binary hash or domain) is
 -- classified once by evidence, then reused fleet-wide — no static product list.
@@ -106,6 +108,7 @@ CREATE TABLE IF NOT EXISTS pii_events (
     severity TEXT NOT NULL CHECK (severity IN ('medium', 'high', 'critical')),
     detection_stage TEXT NOT NULL CHECK (detection_stage IN ('stage1', 'stage2')),
     confidence TEXT,
+    ai_tool TEXT,                                     -- tool name reported by the capture source (e.g. "ChatGPT")
     "timestamp" TIMESTAMPTZ NOT NULL DEFAULT now(),
     reviewed BOOLEAN NOT NULL DEFAULT false,
     false_positive BOOLEAN,
@@ -116,6 +119,9 @@ CREATE TABLE IF NOT EXISTS pii_events (
     PRIMARY KEY (id, "timestamp")                     -- hypertable partition column must be in the key
 );
 SELECT create_hypertable('pii_events', 'timestamp', if_not_exists => TRUE);
+-- Added after the initial schema: keeps re-running this file safe against a
+-- database created before the column existed.
+ALTER TABLE pii_events ADD COLUMN IF NOT EXISTS ai_tool TEXT;
 CREATE INDEX IF NOT EXISTS idx_pii_events_department ON pii_events(department_id, "timestamp" DESC);
 CREATE INDEX IF NOT EXISTS idx_pii_events_severity ON pii_events(severity, "timestamp" DESC);
 

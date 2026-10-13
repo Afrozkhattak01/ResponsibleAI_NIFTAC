@@ -46,7 +46,9 @@ class Endpoint(UUIDPrimaryKeyMixin, Base):
     os: Mapped[str]  # 'windows' | 'macos' | 'ubuntu'
     department_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("departments.id"), default=None)
     logged_in_user: Mapped[str | None] = mapped_column(default=None)
-    agent_token_hash: Mapped[str]
+    # None means an admin reset this endpoint's enrollment: its old token no
+    # longer works and the next /agent/register for this PC name may claim it.
+    agent_token_hash: Mapped[str | None] = mapped_column(default=None)
     agent_version: Mapped[str | None] = mapped_column(default=None)
     last_heartbeat: Mapped[datetime | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
@@ -106,6 +108,7 @@ class PiiEvent(Base):
     severity: Mapped[str]  # 'medium' | 'high' | 'critical'
     detection_stage: Mapped[str]  # 'stage1' | 'stage2'
     confidence: Mapped[str | None] = mapped_column(default=None)
+    ai_tool: Mapped[str | None] = mapped_column(default=None)
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
     false_positive: Mapped[bool | None] = mapped_column(default=None)
     explanation_context: Mapped[str | None] = mapped_column(Text, default=None)

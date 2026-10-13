@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Role = Literal["super_admin", "admin"]
 OS = Literal["windows", "macos", "ubuntu"]
@@ -167,6 +167,10 @@ class PiiEventRequest(BaseModel):
     severity: Severity
     detection_stage: DetectionStage
     confidence: str | None = None
+    # The AI tool's display name as the capture source identified it (e.g.
+    # "ChatGPT" from the browser extension's domain allowlist). Browser events
+    # have no catalog fingerprint, so without this the tool would be unknown.
+    ai_tool: str | None = Field(default=None, max_length=100)
 
 
 class PiiEventOut(BaseModel):
@@ -234,6 +238,8 @@ class EndpointProfileDetail(EndpointProfile):
     pii_events: list[PiiEventOut]
     browser_coverage: list[BrowserCoverageIn]
     effective_config: EffectiveConfig
+    # True after an admin reset the enrollment and before the agent re-enrolls.
+    enrollment_reset: bool = False
 
 
 class DiscoveryStatsEntry(BaseModel):

@@ -18,6 +18,8 @@ from db_models import PiiEvent
 
 logger = logging.getLogger(__name__)
 
+FAILURE_RETRY_SECONDS = 60
+
 
 async def delete_expired_events(db: AsyncSession, retention_days: int) -> int:
     cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
@@ -28,6 +30,7 @@ async def delete_expired_events(db: AsyncSession, retention_days: int) -> int:
 
 async def run_retention_loop(session_factory: async_sessionmaker, interval_seconds: int, retention_days: int) -> None:
     while True:
+        sleep_seconds = interval_seconds
         try:
             async with session_factory() as db:
                 deleted = await delete_expired_events(db, retention_days)
@@ -36,6 +39,9 @@ async def run_retention_loop(session_factory: async_sessionmaker, interval_secon
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("retention sweep failed, will retry next interval")
+            # A failed sweep (typically the database still starting) retries
+            # soon instead of waiting out a full interval, which defaults to 24h.
+            logger.exception("retention sweep failed, retrying in %ds", FAILURE_RETRY_SECONDS)
+            sleep_seconds = min(interval_seconds, FAILURE_RETRY_SECONDS)
 
-        await asyncio.sleep(interval_seconds)
+        await asyncio.sleep(sleep_seconds)

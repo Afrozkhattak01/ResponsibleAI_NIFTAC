@@ -5,9 +5,17 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from auth import AuthContext, check_department_scope, require_admin, resolve_department_scope
+from auth import AuthContext, check_department_scope, require_admin, require_can_configure, resolve_department_scope
 from db import get_db
-from db_models import AIProductCatalog, BrowserCoverage, Endpoint, EndpointInventory, MonitoringConfig, PiiEvent
+from db_models import (
+    AIProductCatalog,
+    BrowserCoverage,
+    ConfigAuditLog,
+    Endpoint,
+    EndpointInventory,
+    MonitoringConfig,
+    PiiEvent,
+)
 from models import (
     BrowserCoverageIn,
     DiscoveredToolOut,
@@ -41,7 +49,7 @@ async def list_endpoints(
     return result.scalars().all()
 
 
-async def _effective_config(db: AsyncSession, endpoint: Endpoint) -> EffectiveConfig:
+async def effective_config(db: AsyncSession, endpoint: Endpoint) -> EffectiveConfig:
     if endpoint.logged_in_user:
         user_result = await db.execute(
             select(MonitoringConfig).where(
@@ -95,7 +103,7 @@ async def get_endpoint_profile(
     inv_result = await db.execute(
         select(EndpointInventory, AIProductCatalog)
         .join(AIProductCatalog, EndpointInventory.catalog_id == AIProductCatalog.id)
-        .where(EndpointInventory.endpoint_id == endpoint.id)
+        .where(EndpointInventory.endpoint_id == endpoint.id, AIProductCatalog.is_ai_product.is_(True))
     )
     tools = [
         DiscoveredToolOut(
@@ -119,7 +127,7 @@ async def get_endpoint_profile(
     events = [
         PiiEventOut(
             id=e.id, endpoint_id=e.endpoint_id, pc_name=endpoint.pc_name, department_id=e.department_id,
-            source=e.source, ai_tool=tool, category=e.category, flagged_snippet=e.flagged_snippet,
+            source=e.source, ai_tool=tool or e.ai_tool, category=e.category, flagged_snippet=e.flagged_snippet,
             severity=e.severity, detection_stage=e.detection_stage, confidence=e.confidence,
             timestamp=e.timestamp, reviewed=e.reviewed, false_positive=e.false_positive,
         )
@@ -138,8 +146,42 @@ async def get_endpoint_profile(
         id=endpoint.id, pc_name=endpoint.pc_name, os=endpoint.os, department_id=endpoint.department_id,
         logged_in_user=endpoint.logged_in_user, agent_version=endpoint.agent_version,
         last_heartbeat=endpoint.last_heartbeat, discovered_tools=tools, pii_events=events,
-        browser_coverage=coverage, effective_config=await _effective_config(db, endpoint),
+        browser_coverage=coverage, effective_config=await effective_config(db, endpoint),
+        enrollment_reset=endpoint.agent_token_hash is None,
     )
+
+
+@router.post("/endpoints/{endpoint_id}/reset-enrollment", response_model=EndpointProfile)
+async def reset_endpoint_enrollment(
+    endpoint_id: str,
+    ctx: AuthContext = Depends(require_can_configure),
+    db: AsyncSession = Depends(get_db),
+):
+    # Revokes the endpoint's current agent token and lets the next
+    # /agent/register for this PC name claim the record (reinstall, rebuilt
+    # PC, or a database restored from backup). Registration refuses an
+    # already-enrolled PC name otherwise, so this is the only way to re-bind.
+    result = await db.execute(select(Endpoint).where(Endpoint.id == endpoint_id))
+    endpoint = result.scalar_one_or_none()
+    if endpoint is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Endpoint not found")
+    check_department_scope(ctx, endpoint.department_id)
+
+    was_enrolled = endpoint.agent_token_hash is not None
+    endpoint.agent_token_hash = None
+    db.add(
+        ConfigAuditLog(
+            changed_by=ctx.admin_id,
+            scope_type="endpoint",
+            scope_id=str(endpoint.id),
+            field_changed="enrollment",
+            old_value="enrolled" if was_enrolled else "reset",
+            new_value="reset",
+        )
+    )
+    await db.commit()
+    await db.refresh(endpoint)
+    return endpoint
 
 
 @router.patch("/endpoints/{endpoint_id}/department", response_model=EndpointProfile)

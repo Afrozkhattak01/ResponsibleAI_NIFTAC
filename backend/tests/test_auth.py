@@ -108,3 +108,32 @@ async def test_admin_without_department_filter_is_scoped_to_own_department_only(
 async def test_super_admin_can_read_any_department(client, admin_headers, department):
     resp = await client.get("/api/v1/events/pii", params={"department_id": str(department.id)}, headers=admin_headers)
     assert resp.status_code == 200
+
+
+async def test_token_pending_password_change_is_refused_by_other_routes(client, admin_user):
+    login = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": "correct-horse-battery-staple"}
+    )
+    assert login.json()["must_change_password"] is True
+    pending = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    resp = await client.get("/api/v1/endpoints", headers=pending)
+    assert resp.status_code == 403
+
+
+async def test_change_password_returns_a_token_that_unlocks_the_api(client, admin_user):
+    login = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": "correct-horse-battery-staple"}
+    )
+    pending = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    changed = await client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": "correct-horse-battery-staple", "new_password": "new-secure-password-123"},
+        headers=pending,
+    )
+    assert changed.status_code == 200
+
+    fresh = {"Authorization": f"Bearer {changed.json()['access_token']}"}
+    resp = await client.get("/api/v1/endpoints", headers=fresh)
+    assert resp.status_code == 200

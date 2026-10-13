@@ -65,7 +65,10 @@ async def explain_snippet(flagged_snippet: str, category: str, department_contex
 
 
 async def generate_bulletin(
-    category_counts: dict[str, int], severity_counts: dict[str, int], department_name: str | None
+    category_counts: dict[str, int],
+    severity_counts: dict[str, int],
+    department_name: str | None,
+    period_hours: int = 24,
 ) -> str:
     # Unlike explain_snippet, a bulletin never sees raw flagged_snippet text
     # — only aggregate counts (structured, internal data), which keeps the
@@ -73,9 +76,12 @@ async def generate_bulletin(
     # bounded: there's no untrusted employee-authored text in the prompt
     # at all.
     prompt = (
-        "You are writing a short internal bulletin for an IT admin dashboard summarizing recent "
-        "data-loss-prevention alert activity. Do not invent specifics beyond the counts given.\n\n"
+        "You are writing a short internal bulletin for a security admin dashboard summarizing recent "
+        "data-loss-prevention alert activity. Use only the facts given below: do not invent counts, "
+        "departments, teams, or time spans.\n\n"
         f"Scope: {department_name or 'organization-wide'}\n"
+        f"Period: the last {period_hours} hours\n"
+        f"Total flagged events: {sum(category_counts.values())}\n"
         f"Flagged event counts by category: {json.dumps(category_counts)}\n"
         f"Flagged event counts by severity: {json.dumps(severity_counts)}\n\n"
         "Write a 2-3 sentence plain-English summary an admin could read in a few seconds: what kind "

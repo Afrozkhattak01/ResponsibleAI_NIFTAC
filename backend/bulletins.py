@@ -25,6 +25,8 @@ from insight_llm import InsightLLMError, generate_bulletin
 
 logger = logging.getLogger(__name__)
 
+FAILURE_RETRY_SECONDS = 60
+
 
 async def _scope_counts(db: AsyncSession, department_id, period_start: datetime, period_end: datetime):
     stmt = select(PiiEvent.category, PiiEvent.severity).where(
@@ -50,7 +52,9 @@ async def generate_due_bulletins(db: AsyncSession, period_hours: int) -> int:
             continue  # nothing flagged in this scope this period
 
         try:
-            summary = await generate_bulletin(dict(category_counts), dict(severity_counts), department_name)
+            summary = await generate_bulletin(
+                dict(category_counts), dict(severity_counts), department_name, period_hours=period_hours
+            )
         except InsightLLMError:
             logger.exception("bulletin generation failed for department_id=%s, skipping this scope", department_id)
             continue
@@ -71,6 +75,7 @@ async def generate_due_bulletins(db: AsyncSession, period_hours: int) -> int:
 
 async def run_bulletin_loop(session_factory: async_sessionmaker, interval_seconds: int, period_hours: int) -> None:
     while True:
+        sleep_seconds = interval_seconds
         try:
             async with session_factory() as db:
                 written = await generate_due_bulletins(db, period_hours)
@@ -79,6 +84,9 @@ async def run_bulletin_loop(session_factory: async_sessionmaker, interval_second
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("bulletin sweep failed, will retry next interval")
+            # A failed sweep (typically the database still starting) retries
+            # soon instead of waiting out a full interval, which defaults to 24h.
+            logger.exception("bulletin sweep failed, retrying in %ds", FAILURE_RETRY_SECONDS)
+            sleep_seconds = min(interval_seconds, FAILURE_RETRY_SECONDS)
 
-        await asyncio.sleep(interval_seconds)
+        await asyncio.sleep(sleep_seconds)

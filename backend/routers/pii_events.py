@@ -24,7 +24,9 @@ def _serialize(event: PiiEvent, pc_name: str | None, ai_tool: str | None) -> dic
         "pc_name": pc_name,
         "department_id": str(event.department_id) if event.department_id else None,
         "source": event.source,
-        "ai_tool": ai_tool,
+        # The catalog's name wins when the event resolved to a catalog entry;
+        # otherwise fall back to the name the capture source reported.
+        "ai_tool": ai_tool or event.ai_tool,
         "category": event.category,
         "flagged_snippet": event.flagged_snippet,
         "severity": event.severity,
@@ -43,11 +45,16 @@ async def submit_pii_event(
     db: AsyncSession = Depends(get_db),
 ):
     catalog_id = None
+    catalog_tool_name = None
     if payload.fingerprint:
         result = await db.execute(
-            select(AIProductCatalog.id).where(AIProductCatalog.fingerprint == payload.fingerprint)
+            select(AIProductCatalog.id, AIProductCatalog.product_name_guess).where(
+                AIProductCatalog.fingerprint == payload.fingerprint
+            )
         )
-        catalog_id = result.scalar_one_or_none()
+        row = result.one_or_none()
+        if row is not None:
+            catalog_id, catalog_tool_name = row
 
     event = PiiEvent(
         endpoint_id=endpoint.id,
@@ -59,12 +66,13 @@ async def submit_pii_event(
         severity=payload.severity,
         detection_stage=payload.detection_stage,
         confidence=payload.confidence,
+        ai_tool=payload.ai_tool,
     )
     db.add(event)
     await db.commit()
     await db.refresh(event)
 
-    await manager.broadcast(_serialize(event, endpoint.pc_name, payload.fingerprint))
+    await manager.broadcast(_serialize(event, endpoint.pc_name, catalog_tool_name))
     return {"status": "ok"}
 
 
@@ -109,7 +117,11 @@ async def export_pii_events_csv(
 ):
     scope = resolve_department_scope(ctx, department_id)
 
-    stmt = select(PiiEvent, Endpoint.pc_name).join(Endpoint, PiiEvent.endpoint_id == Endpoint.id, isouter=True)
+    stmt = (
+        select(PiiEvent, Endpoint.pc_name, AIProductCatalog.product_name_guess)
+        .join(Endpoint, PiiEvent.endpoint_id == Endpoint.id, isouter=True)
+        .join(AIProductCatalog, PiiEvent.catalog_id == AIProductCatalog.id, isouter=True)
+    )
     if scope:
         stmt = stmt.where(PiiEvent.department_id == scope)
     stmt = stmt.order_by(PiiEvent.timestamp.desc()).limit(5000)
@@ -119,16 +131,17 @@ async def export_pii_events_csv(
     writer = csv.writer(buffer)
     writer.writerow(
         [
-            "timestamp", "pc_name", "source", "category", "severity",
+            "timestamp", "pc_name", "source", "ai_tool", "category", "severity",
             "detection_stage", "flagged_snippet", "reviewed", "false_positive",
         ]
     )
-    for event, pc_name in result.all():
+    for event, pc_name, catalog_tool_name in result.all():
         writer.writerow(
             [
                 event.timestamp.isoformat(),
                 pc_name or "",
                 event.source,
+                catalog_tool_name or event.ai_tool or "",
                 event.category,
                 event.severity,
                 event.detection_stage,

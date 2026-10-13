@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import signing
@@ -12,7 +11,14 @@ from auth import generate_agent_token, hash_token, require_agent
 from config import settings
 from db import get_db
 from db_models import Department, Endpoint, GazetteerPersonnel, GazetteerProject, StructuredIdPattern
-from models import AgentRegisterRequest, AgentRegisterResponse, AgentTokenRotateResponse, HeartbeatRequest
+from models import (
+    AgentRegisterRequest,
+    AgentRegisterResponse,
+    AgentTokenRotateResponse,
+    EffectiveConfig,
+    HeartbeatRequest,
+)
+from routers.dashboard import effective_config
 
 router = APIRouter(tags=["agent"])
 
@@ -25,21 +31,44 @@ async def register(payload: AgentRegisterRequest, db: AsyncSession = Depends(get
     token = generate_agent_token()
     token_hash = hash_token(token)
 
-    values = {
-        "pc_name": payload.pc_name,
-        "os": payload.os,
-        "agent_token_hash": token_hash,
-        "department_id": payload.department_id,
-        "logged_in_user": payload.logged_in_user,
-    }
-    stmt = (
-        insert(Endpoint)
-        .values(**values)
-        .on_conflict_do_update(index_elements=[Endpoint.pc_name], set_=values)
-        .returning(Endpoint.id)
-    )
-    result = await db.execute(stmt)
-    endpoint_id = result.scalar_one()
+    # The enrollment key is shared by the whole fleet, so it can't prove which
+    # PC is asking. Re-registering an already-enrolled PC name would hand its
+    # identity (and its findings' attribution) to whoever holds the key, so it
+    # is refused until an admin resets that endpoint's enrollment from the
+    # dashboard (POST /endpoints/{id}/reset-enrollment).
+    existing = (
+        await db.execute(select(Endpoint).where(Endpoint.pc_name == payload.pc_name).with_for_update())
+    ).scalar_one_or_none()
+
+    if existing is None:
+        endpoint = Endpoint(
+            pc_name=payload.pc_name,
+            os=payload.os,
+            agent_token_hash=token_hash,
+            department_id=payload.department_id,
+            logged_in_user=payload.logged_in_user,
+        )
+        db.add(endpoint)
+    elif existing.agent_token_hash is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"A PC named {payload.pc_name!r} is already enrolled. An admin must reset its enrollment "
+                "on the dashboard's endpoint page before it can enroll again."
+            ),
+        )
+    else:
+        endpoint = existing
+        endpoint.os = payload.os
+        endpoint.agent_token_hash = token_hash
+        endpoint.logged_in_user = payload.logged_in_user
+        # A department an admin assigned on the dashboard outlives the agent's
+        # own (installer-supplied) value.
+        if endpoint.department_id is None:
+            endpoint.department_id = payload.department_id
+
+    await db.flush()
+    endpoint_id = endpoint.id
     await db.commit()
 
     return AgentRegisterResponse(endpoint_id=endpoint_id, agent_token=token, signing_public_key=signing.public_key_b64)
@@ -121,3 +150,15 @@ async def pull_gazetteer(
     # so there's no Python/Go JSON-canonicalization mismatch to worry about.
     body = json.dumps(payload).encode()
     return Response(content=body, media_type="application/json", headers={"X-Signature": signing.sign(body)})
+
+
+@router.get("/agent/config", response_model=EffectiveConfig)
+async def agent_config(
+    endpoint: Endpoint = Depends(require_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    # The monitoring toggles an admin sets on the Configuration page, resolved
+    # for this endpoint the same way the dashboard's endpoint profile shows
+    # them (person override, then department default, then system default).
+    # The agent pulls this every tick and enforces it locally.
+    return await effective_config(db, endpoint)

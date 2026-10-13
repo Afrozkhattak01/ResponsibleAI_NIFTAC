@@ -195,3 +195,23 @@ async def test_browser_coverage_sync_persists_state(client, admin_headers):
     coverage = profile.json()["browser_coverage"]
     assert coverage[0]["browser_name"] == "chrome"
     assert coverage[0]["private_mode_gap"] is True
+
+
+async def test_endpoint_profile_lists_only_ai_products(client, admin_headers):
+    endpoint_id, headers = await register_agent(client)
+    for fingerprint, is_ai in (("fp-ai", True), ("fp-plain", False)):
+        await client.post(
+            "/api/v1/catalog/classify",
+            json={"fingerprint": fingerprint, "fingerprint_type": "binary_hash", "is_ai_product": is_ai,
+                  "product_name_guess": fingerprint},
+            headers=headers,
+        )
+    await client.post(
+        "/api/v1/inventory/sync",
+        json={"items": [{"fingerprint": "fp-ai", "detection_source": "local_agent"},
+                        {"fingerprint": "fp-plain", "detection_source": "local_agent"}]},
+        headers=headers,
+    )
+
+    profile = (await client.get(f"/api/v1/endpoints/{endpoint_id}", headers=admin_headers)).json()
+    assert [t["tool_name"] for t in profile["discovered_tools"]] == ["fp-ai"]

@@ -17,6 +17,9 @@ async def pii_events_ws(websocket: WebSocket, token: str = Query(...)):
     except HTTPException:
         await websocket.close(code=4401)
         return
+    if ctx.must_change_password:
+        await websocket.close(code=4403)
+        return
 
     await websocket.accept()
     manager.connect(websocket, ctx.role, ctx.department_id)

@@ -31,15 +31,19 @@ class AuthContext:
     username: str
     role: str  # 'super_admin' | 'admin'
     department_id: str | None
+    must_change_password: bool = False
 
 
-def create_access_token(admin_id: str, username: str, role: str, department_id: str | None) -> str:
+def create_access_token(
+    admin_id: str, username: str, role: str, department_id: str | None, must_change_password: bool = False
+) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
     payload = {
         "sub": username,
         "admin_id": admin_id,
         "role": role,
         "department_id": department_id,
+        "must_change_password": must_change_password,
         "exp": expire,
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
@@ -55,15 +59,29 @@ def decode_access_token(token: str) -> AuthContext:
         username=payload["sub"],
         role=payload["role"],
         department_id=payload.get("department_id"),
+        must_change_password=bool(payload.get("must_change_password", False)),
     )
 
 
-async def require_admin(
+async def require_admin_pending_password_change(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
 ) -> AuthContext:
+    """Accepts any valid admin token, including one issued before the forced
+    first-login password change. Only /auth/change-password uses this."""
     if credentials is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing credentials")
     return decode_access_token(credentials.credentials)
+
+
+async def require_admin(
+    ctx: AuthContext = Depends(require_admin_pending_password_change),
+) -> AuthContext:
+    # The forced password change must hold at the API, not just in the
+    # dashboard's routing: a token issued while the password is still the
+    # initial one can do nothing except change it.
+    if ctx.must_change_password:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Password change required")
+    return ctx
 
 
 async def require_super_admin(

@@ -167,3 +167,46 @@ async def test_export_csv_returns_attachment(client, admin_headers):
     assert resp.headers["content-type"].startswith("text/csv")
     assert "Jane Doe" in resp.text
     assert "attachment" in resp.headers["content-disposition"]
+
+
+async def test_submitted_ai_tool_name_is_shown_when_no_catalog_entry_matches(client, admin_headers):
+    # Browser events carry no fingerprint, only the tool name the extension
+    # identified from the site's domain.
+    _endpoint_id, headers = await register_agent(client)
+    resp = await client.post(
+        "/api/v1/events/pii",
+        json={
+            "source": "browser_extension", "category": "personnel_name", "flagged_snippet": "Jane Doe",
+            "severity": "high", "detection_stage": "stage1", "ai_tool": "ChatGPT",
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200
+
+    events = (await client.get("/api/v1/events/pii", headers=admin_headers)).json()
+    assert events[0]["ai_tool"] == "ChatGPT"
+
+    export = await client.get("/api/v1/events/pii/export", headers=admin_headers)
+    assert "ChatGPT" in export.text
+
+
+async def test_live_broadcast_uses_tool_name_not_fingerprint(client):
+    _endpoint_id, headers = await register_agent(client)
+    await client.post(
+        "/api/v1/catalog/classify",
+        json={"fingerprint": "abc123", "fingerprint_type": "binary_hash", "is_ai_product": True,
+              "product_name_guess": "Cursor"},
+        headers=headers,
+    )
+
+    with patch("routers.pii_events.manager.broadcast", new=AsyncMock()) as broadcast:
+        await client.post(
+            "/api/v1/events/pii",
+            json={
+                "source": "local_agent", "fingerprint": "abc123", "category": "personnel_name",
+                "flagged_snippet": "Jane Doe", "severity": "high", "detection_stage": "stage1",
+            },
+            headers=headers,
+        )
+
+    assert broadcast.await_args.args[0]["ai_tool"] == "Cursor"
