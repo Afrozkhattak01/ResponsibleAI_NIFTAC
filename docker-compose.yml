@@ -25,6 +25,12 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       ENROLLMENT_KEY: ${ENROLLMENT_KEY}
       INSIGHT_LLM_MODEL: ${INSIGHT_LLM_MODEL:-llama3.1:8b}
+      # Outbound alerts for new findings; leave empty to turn a channel off.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_SYSLOG_HOST: ${ALERT_SYSLOG_HOST:-}
+      ALERT_SYSLOG_PORT: ${ALERT_SYSLOG_PORT:-514}
+      ALERT_INCLUDE_SNIPPET: ${ALERT_INCLUDE_SNIPPET:-false}
+      DASHBOARD_URL: ${DASHBOARD_URL:-}
     volumes:
       # Persists the Ed25519 key that signs gazetteer/pull responses
       # (signing.py) across container recreation — agents pin the public

@@ -2,11 +2,12 @@ import csv
 import io
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import alerts
 from auth import AuthContext, check_department_scope, require_admin, require_agent, resolve_department_scope
 from db import get_db
 from db_models import AIProductCatalog, Department, Endpoint, PiiEvent
@@ -41,6 +42,7 @@ def _serialize(event: PiiEvent, pc_name: str | None, ai_tool: str | None) -> dic
 @router.post("/events/pii")
 async def submit_pii_event(
     payload: PiiEventRequest,
+    background_tasks: BackgroundTasks,
     endpoint: Endpoint = Depends(require_agent),
     db: AsyncSession = Depends(get_db),
 ):
@@ -72,7 +74,17 @@ async def submit_pii_event(
     await db.commit()
     await db.refresh(event)
 
-    await manager.broadcast(_serialize(event, endpoint.pc_name, catalog_tool_name))
+    serialized = _serialize(event, endpoint.pc_name, catalog_tool_name)
+    await manager.broadcast(serialized)
+
+    department_name = department_webhook = None
+    if endpoint.department_id:
+        dept_result = await db.execute(select(Department).where(Department.id == endpoint.department_id))
+        dept = dept_result.scalar_one_or_none()
+        if dept is not None:
+            department_name, department_webhook = dept.name, dept.alert_webhook_url
+    # Runs after the response is sent, so a slow webhook never delays the agent.
+    background_tasks.add_task(alerts.dispatch, serialized, department_name, department_webhook)
     return {"status": "ok"}
 
 

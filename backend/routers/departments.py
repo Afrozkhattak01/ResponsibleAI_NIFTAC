@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import AuthContext, require_admin, require_super_admin
 from db import get_db
 from db_models import Department
-from models import DepartmentIn, DepartmentOut
+from models import DepartmentIn, DepartmentOut, DepartmentUpdate
 
 router = APIRouter(tags=["departments"])
 
@@ -35,14 +35,21 @@ async def create_department(
 @router.patch("/departments/{department_id}", response_model=DepartmentOut)
 async def update_department(
     department_id: str,
-    payload: DepartmentIn,
+    payload: DepartmentUpdate,
     _ctx: AuthContext = Depends(require_super_admin),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(select(Department).where(Department.id == department_id))
-    dept = result.scalar_one()
-    dept.name = payload.name
-    dept.description = payload.description
+    dept = result.scalar_one_or_none()
+    if dept is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found")
+    changes = payload.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        dept.name = changes["name"]
+    if "description" in changes:
+        dept.description = changes["description"]
+    if "alert_webhook_url" in changes:
+        dept.alert_webhook_url = changes["alert_webhook_url"] or None
     await db.commit()
     await db.refresh(dept)
     return dept

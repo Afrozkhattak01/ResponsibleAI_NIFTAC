@@ -22,7 +22,14 @@ class Department(UUIDPrimaryKeyMixin, Base):
 
     name: Mapped[str] = mapped_column(unique=True)
     description: Mapped[str | None] = mapped_column(default=None)
+    # Optional department alert channel (alerts.py). Never returned by the
+    # API: a Slack/Teams webhook URL is itself a credential.
+    alert_webhook_url: Mapped[str | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+    @property
+    def alert_webhook_configured(self) -> bool:
+        return bool(self.alert_webhook_url)
 
 
 class AdminUser(UUIDPrimaryKeyMixin, Base):
@@ -51,6 +58,13 @@ class Endpoint(UUIDPrimaryKeyMixin, Base):
     agent_token_hash: Mapped[str | None] = mapped_column(default=None)
     agent_version: Mapped[str | None] = mapped_column(default=None)
     last_heartbeat: Mapped[datetime | None] = mapped_column(default=None)
+    # Local LLM health from the latest heartbeat: 'ok' | 'unreachable' |
+    # 'model_missing'. stage2_failures_total counts prompts whose Stage 2
+    # check failed (they were reported as not flagged).
+    llm_status: Mapped[str | None] = mapped_column(default=None)
+    llm_error: Mapped[str | None] = mapped_column(default=None)
+    llm_checked_at: Mapped[datetime | None] = mapped_column(default=None)
+    stage2_failures_total: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
 
     pii_events: Mapped[list["PiiEvent"]] = relationship(back_populates="endpoint")
@@ -87,8 +101,12 @@ class BrowserCoverage(Base):
 
     endpoint_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("endpoints.id", ondelete="CASCADE"), primary_key=True)
     browser_name: Mapped[str] = mapped_column(primary_key=True)
-    coverage_state: Mapped[str]  # 'full' | 'partial_fallback' | 'unclassified'
+    # 'active' | 'no_token' | 'token_rejected' | 'not_seen' (from extension
+    # pings); the legacy 'full' | 'partial_fallback' | 'unclassified' remain valid.
+    coverage_state: Mapped[str]
     private_mode_gap: Mapped[bool] = mapped_column(Boolean, default=False)
+    extension_version: Mapped[str | None] = mapped_column(default=None)
+    last_seen: Mapped[datetime | None] = mapped_column(default=None)
     updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
 
 

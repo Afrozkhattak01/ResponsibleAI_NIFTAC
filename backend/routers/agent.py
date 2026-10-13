@@ -80,9 +80,17 @@ async def heartbeat(
     endpoint: Endpoint = Depends(require_agent),
     db: AsyncSession = Depends(get_db),
 ):
-    endpoint.last_heartbeat = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    endpoint.last_heartbeat = now
     if payload.agent_version:
         endpoint.agent_version = payload.agent_version
+    if payload.logged_in_user:
+        endpoint.logged_in_user = payload.logged_in_user
+    if payload.llm_status:
+        endpoint.llm_status = payload.llm_status
+        endpoint.llm_error = payload.llm_error
+        endpoint.llm_checked_at = now
+    endpoint.stage2_failures_total = (endpoint.stage2_failures_total or 0) + payload.stage2_failures
     await db.commit()
     return {"status": "ok"}
 

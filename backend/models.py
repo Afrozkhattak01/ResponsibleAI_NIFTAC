@@ -13,7 +13,10 @@ Severity = Literal["medium", "high", "critical"]
 DetectionStage = Literal["stage1", "stage2"]
 FingerprintType = Literal["binary_hash", "domain"]
 Confidence = Literal["high", "medium", "low"]
-CoverageState = Literal["full", "partial_fallback", "unclassified"]
+CoverageState = Literal[
+    "active", "no_token", "token_rejected", "not_seen", "full", "partial_fallback", "unclassified"
+]
+LlmStatus = Literal["ok", "unreachable", "model_missing"]
 ScopeType = Literal["department", "user"]
 Sentiment = Literal["neutral", "curious", "concerned", "urgent", "negative"]
 
@@ -48,6 +51,23 @@ class DepartmentIn(BaseModel):
 class DepartmentOut(DepartmentIn):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
+    alert_webhook_configured: bool = False
+
+
+class DepartmentUpdate(BaseModel):
+    """Partial update: only the fields sent are changed. alert_webhook_url
+    set to "" removes the department's webhook."""
+
+    name: str | None = None
+    description: str | None = None
+    alert_webhook_url: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("alert_webhook_url")
+    @classmethod
+    def _http_url(cls, v: str | None) -> str | None:
+        if v and not re.match(r"^https?://[^\s/]+", v):
+            raise ValueError("alert_webhook_url must be an http(s) URL, or empty to remove it")
+        return v
 
 
 # ---------------------------------------------------------- admin users ---
@@ -101,6 +121,13 @@ class EndpointDepartmentUpdate(BaseModel):
 
 class HeartbeatRequest(BaseModel):
     agent_version: str | None = None
+    # The person signed in at the PC's console now (the agent runs as
+    # LocalSystem, so its own account says nothing about who is using it).
+    logged_in_user: str | None = Field(default=None, max_length=256)
+    llm_status: LlmStatus | None = None
+    llm_error: str | None = Field(default=None, max_length=500)
+    # Prompts since the previous heartbeat whose Stage 2 check failed.
+    stage2_failures: int = Field(default=0, ge=0, le=1_000_000)
 
 
 class AgentTokenRotateResponse(BaseModel):
@@ -148,9 +175,12 @@ class InventorySyncRequest(BaseModel):
 
 
 class BrowserCoverageIn(BaseModel):
-    browser_name: str
+    browser_name: str = Field(max_length=50)
     coverage_state: CoverageState
     private_mode_gap: bool = False
+    extension_version: str | None = Field(default=None, max_length=50)
+    # When the extension in this browser last pinged the agent.
+    last_seen: datetime | None = None
 
 
 class BrowserCoverageSyncRequest(BaseModel):
@@ -224,6 +254,12 @@ class EndpointProfile(BaseModel):
     logged_in_user: str | None
     agent_version: str | None
     last_heartbeat: datetime | None
+    llm_status: str | None = None
+    llm_error: str | None = None
+    llm_checked_at: datetime | None = None
+    stage2_failures_total: int = 0
+    # Browsers on this endpoint whose extension isn't reporting healthily.
+    coverage_issues: int = 0
 
 
 class EffectiveConfig(BaseModel):

@@ -11,7 +11,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from bulletins import run_bulletin_loop
-from config import settings
+from config import insecure_settings, settings
 from db import async_session
 from retention import run_retention_loop
 from routers import (
@@ -33,6 +33,13 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    problems = insecure_settings(settings)
+    if problems and not settings.allow_insecure_defaults:
+        raise RuntimeError(
+            "Refusing to start with insecure settings: " + "; ".join(problems)
+            + ". Set them in .env (ALLOW_INSECURE_DEFAULTS=true is for local testing only)."
+        )
+
     tasks = [
         asyncio.create_task(
             run_retention_loop(

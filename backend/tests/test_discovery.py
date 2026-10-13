@@ -215,3 +215,39 @@ async def test_endpoint_profile_lists_only_ai_products(client, admin_headers):
 
     profile = (await client.get(f"/api/v1/endpoints/{endpoint_id}", headers=admin_headers)).json()
     assert [t["tool_name"] for t in profile["discovered_tools"]] == ["fp-ai"]
+
+
+async def test_browser_coverage_sync_is_a_snapshot_with_extension_details(client, admin_headers):
+    endpoint_id, headers = await register_agent(client)
+    await client.post(
+        "/api/v1/browser-coverage/sync",
+        json={"coverage": [
+            {"browser_name": "Chrome", "coverage_state": "active", "extension_version": "0.2.0",
+             "last_seen": "2026-10-13T08:00:00Z"},
+            {"browser_name": "Firefox", "coverage_state": "not_seen"},
+        ]},
+        headers=headers,
+    )
+    await client.post(
+        "/api/v1/browser-coverage/sync",
+        json={"coverage": [{"browser_name": "Chrome", "coverage_state": "no_token", "extension_version": "0.2.0"}]},
+        headers=headers,
+    )
+
+    profile = (await client.get(f"/api/v1/endpoints/{endpoint_id}", headers=admin_headers)).json()
+    assert [(c["browser_name"], c["coverage_state"]) for c in profile["browser_coverage"]] == [("Chrome", "no_token")]
+    assert profile["browser_coverage"][0]["extension_version"] == "0.2.0"
+    assert profile["coverage_issues"] == 1
+
+    listing = (await client.get("/api/v1/endpoints", headers=admin_headers)).json()
+    assert listing[0]["coverage_issues"] == 1
+
+
+async def test_browser_coverage_sync_rejects_unknown_state(client):
+    _endpoint_id, headers = await register_agent(client)
+    resp = await client.post(
+        "/api/v1/browser-coverage/sync",
+        json={"coverage": [{"browser_name": "Chrome", "coverage_state": "great"}]},
+        headers=headers,
+    )
+    assert resp.status_code == 422

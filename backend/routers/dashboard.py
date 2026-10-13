@@ -45,8 +45,18 @@ async def list_endpoints(
 ):
     stmt = select(Endpoint).order_by(Endpoint.pc_name)
     stmt = _scope_stmt(stmt, ctx, department_id, Endpoint.department_id)
-    result = await db.execute(stmt)
-    return result.scalars().all()
+    endpoints = (await db.execute(stmt)).scalars().all()
+
+    issue_rows = await db.execute(
+        select(BrowserCoverage.endpoint_id, func.count())
+        .where(BrowserCoverage.coverage_state != "active")
+        .group_by(BrowserCoverage.endpoint_id)
+    )
+    issues = dict(issue_rows.all())
+    return [
+        EndpointProfile.model_validate(e).model_copy(update={"coverage_issues": issues.get(e.id, 0)})
+        for e in endpoints
+    ]
 
 
 async def effective_config(db: AsyncSession, endpoint: Endpoint) -> EffectiveConfig:
@@ -137,7 +147,8 @@ async def get_endpoint_profile(
     coverage_result = await db.execute(select(BrowserCoverage).where(BrowserCoverage.endpoint_id == endpoint.id))
     coverage = [
         BrowserCoverageIn(
-            browser_name=c.browser_name, coverage_state=c.coverage_state, private_mode_gap=c.private_mode_gap
+            browser_name=c.browser_name, coverage_state=c.coverage_state, private_mode_gap=c.private_mode_gap,
+            extension_version=c.extension_version, last_seen=c.last_seen,
         )
         for c in coverage_result.scalars().all()
     ]
@@ -146,6 +157,9 @@ async def get_endpoint_profile(
         id=endpoint.id, pc_name=endpoint.pc_name, os=endpoint.os, department_id=endpoint.department_id,
         logged_in_user=endpoint.logged_in_user, agent_version=endpoint.agent_version,
         last_heartbeat=endpoint.last_heartbeat, discovered_tools=tools, pii_events=events,
+        llm_status=endpoint.llm_status, llm_error=endpoint.llm_error, llm_checked_at=endpoint.llm_checked_at,
+        stage2_failures_total=endpoint.stage2_failures_total or 0,
+        coverage_issues=sum(1 for c in coverage if c.coverage_state != "active"),
         browser_coverage=coverage, effective_config=await effective_config(db, endpoint),
         enrollment_reset=endpoint.agent_token_hash is None,
     )
@@ -304,7 +318,9 @@ async def list_insights(
     scope = resolve_department_scope(ctx, department_id)
     stmt = select(InsightBulletin).order_by(InsightBulletin.generated_at.desc()).limit(50)
     if scope:
-        stmt = stmt.where((InsightBulletin.department_id == scope) | (InsightBulletin.department_id.is_(None)))
+        # Org-wide bulletins aggregate every department's findings, so a
+        # department-scoped view shows only that department's bulletins.
+        stmt = stmt.where(InsightBulletin.department_id == scope)
     result = await db.execute(stmt)
     return [
         {

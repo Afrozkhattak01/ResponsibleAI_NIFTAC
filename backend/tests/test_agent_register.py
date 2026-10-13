@@ -262,3 +262,29 @@ async def test_agent_config_reflects_department_toggle(client, admin_headers, de
     body = (await client.get("/api/v1/agent/config", headers=headers)).json()
     assert body["source"] == "department-default"
     assert body["web_extension_enabled"] is False
+
+
+async def test_heartbeat_records_console_user_and_llm_health(client, admin_headers):
+    body, headers = await register_agent(client)
+    endpoint_id = body["endpoint_id"]
+    resp = await client.post(
+        "/api/v1/heartbeat",
+        json={
+            "agent_version": "1.2.0", "logged_in_user": "CORP\\alice", "llm_status": "model_missing",
+            "llm_error": "llama3.2:3b is not pulled", "stage2_failures": 3,
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    await client.post("/api/v1/heartbeat", json={"llm_status": "ok", "stage2_failures": 2}, headers=headers)
+
+    profile = (await client.get(f"/api/v1/endpoints/{endpoint_id}", headers=admin_headers)).json()
+    assert profile["logged_in_user"] == "CORP\\alice"
+    assert profile["llm_status"] == "ok"
+    assert profile["stage2_failures_total"] == 5
+
+
+async def test_heartbeat_rejects_unknown_llm_status(client):
+    _endpoint_id, headers = await register_agent(client)
+    resp = await client.post("/api/v1/heartbeat", json={"llm_status": "fine"}, headers=headers)
+    assert resp.status_code == 422

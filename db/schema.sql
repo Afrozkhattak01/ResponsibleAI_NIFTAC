@@ -17,8 +17,10 @@ CREATE TABLE IF NOT EXISTS departments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT UNIQUE NOT NULL,
     description TEXT,                          -- feeds Stage 2 LLM prompt context
+    alert_webhook_url TEXT,                    -- optional per-department alert channel (alerts.py)
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE departments ADD COLUMN IF NOT EXISTS alert_webhook_url TEXT;
 
 -- ============================================================
 -- AUTH & ROLES (created before endpoints/monitoring_config — both reference it)
@@ -59,6 +61,11 @@ CREATE TABLE IF NOT EXISTS endpoints (
 CREATE INDEX IF NOT EXISTS idx_endpoints_department ON endpoints(department_id);
 -- Added after the initial schema (enrollment reset): safe to re-run.
 ALTER TABLE endpoints ALTER COLUMN agent_token_hash DROP NOT NULL;
+-- Local LLM health reported on each heartbeat (Stage 2 and discovery depend on it).
+ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS llm_status TEXT;
+ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS llm_error TEXT;
+ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS llm_checked_at TIMESTAMPTZ;
+ALTER TABLE endpoints ADD COLUMN IF NOT EXISTS stage2_failures_total INTEGER NOT NULL DEFAULT 0;
 
 -- Self-building AI product catalog: fingerprint (binary hash or domain) is
 -- classified once by evidence, then reused fleet-wide — no static product list.
@@ -87,11 +94,18 @@ CREATE TABLE IF NOT EXISTS endpoint_inventory (
 CREATE TABLE IF NOT EXISTS browser_coverage (
     endpoint_id UUID NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
     browser_name TEXT NOT NULL,
-    coverage_state TEXT NOT NULL CHECK (coverage_state IN ('full', 'partial_fallback', 'unclassified')),
+    coverage_state TEXT NOT NULL,                 -- see browser_coverage_coverage_state_check below
     private_mode_gap BOOLEAN NOT NULL DEFAULT false,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (endpoint_id, browser_name)
 );
+-- Coverage states reported by the agent from extension pings (added after
+-- the initial schema; the original three values stay valid). Re-runnable.
+ALTER TABLE browser_coverage DROP CONSTRAINT IF EXISTS browser_coverage_coverage_state_check;
+ALTER TABLE browser_coverage ADD CONSTRAINT browser_coverage_coverage_state_check CHECK (coverage_state IN (
+    'active', 'no_token', 'token_rejected', 'not_seen', 'full', 'partial_fallback', 'unclassified'));
+ALTER TABLE browser_coverage ADD COLUMN IF NOT EXISTS extension_version TEXT;
+ALTER TABLE browser_coverage ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ;
 
 -- ============================================================
 -- PII / SENSITIVE-DATA EVENTS (TimescaleDB hypertable)

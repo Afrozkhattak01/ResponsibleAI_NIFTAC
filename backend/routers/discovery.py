@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,16 +115,25 @@ async def sync_browser_coverage(
     endpoint: Endpoint = Depends(require_agent),
     db: AsyncSession = Depends(get_db),
 ):
-    for item in payload.coverage:
-        stmt = insert(BrowserCoverage).values(
-            endpoint_id=endpoint.id,
-            browser_name=item.browser_name,
-            coverage_state=item.coverage_state,
-            private_mode_gap=item.private_mode_gap,
+    # Each sync is the endpoint's full picture: browsers it no longer reports
+    # (uninstalled) are dropped rather than left showing a stale state.
+    reported = [item.browser_name for item in payload.coverage]
+    await db.execute(
+        delete(BrowserCoverage).where(
+            BrowserCoverage.endpoint_id == endpoint.id, BrowserCoverage.browser_name.not_in(reported)
         )
+    )
+    for item in payload.coverage:
+        values = {
+            "coverage_state": item.coverage_state,
+            "private_mode_gap": item.private_mode_gap,
+            "extension_version": item.extension_version,
+            "last_seen": item.last_seen,
+            "updated_at": func.now(),
+        }
+        stmt = insert(BrowserCoverage).values(endpoint_id=endpoint.id, browser_name=item.browser_name, **values)
         stmt = stmt.on_conflict_do_update(
-            index_elements=[BrowserCoverage.endpoint_id, BrowserCoverage.browser_name],
-            set_={"coverage_state": item.coverage_state, "private_mode_gap": item.private_mode_gap},
+            index_elements=[BrowserCoverage.endpoint_id, BrowserCoverage.browser_name], set_=values
         )
         await db.execute(stmt)
 
