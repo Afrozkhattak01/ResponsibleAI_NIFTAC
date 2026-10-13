@@ -65,10 +65,27 @@ cp .env.example .env
 ```
 
 Edit `.env` and set real values for `DB_PASSWORD`, `JWT_SECRET`, and
-`ENROLLMENT_KEY` (any long random strings for local use). Set
+`ENROLLMENT_KEY`: random strings of at least 32 characters. The API refuses
+to start while `JWT_SECRET` or `ENROLLMENT_KEY` is a placeholder or shorter
+than that (`start.ps1` generates all three when it creates `.env`). Set
 `INSIGHT_LLM_MODEL` to a model you have pulled (e.g. `INSIGHT_LLM_MODEL=hermes3:latest`)
 if it isn't `llama3.1:8b`; otherwise **Explain** and Insight bulletins return
 "Insight LLM is unavailable".
+
+**Alerts (optional).** New findings appear live on the PII board, but only
+for an admin who has it open. To be notified elsewhere, set any of these in
+`.env` (see `.env.example`):
+
+| Variable | Effect |
+|---|---|
+| `ALERT_WEBHOOK_URL` | Every finding is POSTed here as JSON with a `text` field (works with a Slack incoming webhook or a Teams Workflows webhook). This is also where findings from endpoints with no department go. |
+| `ALERT_SYSLOG_HOST`, `ALERT_SYSLOG_PORT` | Every finding is sent as an RFC 5424 syslog message over UDP, for a SIEM. |
+| `ALERT_INCLUDE_SNIPPET` | `true` adds the flagged text itself to alerts. Off by default: alerts name the PC, tool, category and severity only. |
+| `DASHBOARD_URL` | Adds a link to the PII board to each alert. |
+
+A super admin can also give each department its own webhook (Configuration →
+Departments → Alerts); it receives that department's findings in addition to
+the organisation-wide channel.
 
 ### 2. Start the backend
 
@@ -256,6 +273,28 @@ Caddyfile             Reverse proxy config for production
 | **Insights** | LLM-generated periodic bulletins summarizing detection trends (requires Ollama on the backend). |
 | **Configuration** | Monitoring rules, personnel/project watchlists, structured ID patterns, departments, admin accounts, and audit log. |
 
+## Endpoint health on the dashboard
+
+Each endpoint's page shows whether monitoring is actually working there, and
+the Endpoints list flags machines that need attention:
+
+- **Browser coverage**: the extension checks in with the agent every 15
+  minutes. Per browser you'll see *Working*, *No capture token* (deploy the
+  token policy: `deploy/sync-local-capture-token.ps1`), *Token rejected* (the
+  token belongs to another agent: re-run the sync), or *Not seen* (the
+  browser is installed but the extension never checked in). Private-window
+  access is shown too.
+- **Local LLM**: *OK*, *Unreachable* or *Model not pulled*, with a count of
+  prompts that couldn't get their Stage 2 check while it was down.
+- **Reset enrollment**: a PC name can only enroll once. After reinstalling
+  the agent or rebuilding a PC, click *Reset enrollment* on its page so it
+  can enroll again.
+
+The fleet installer (`installer/agent.iss`) installs Ollama beside the agent
+and starts the agent with `-ollama-exe … -ollama-pull`: the agent runs
+`ollama serve` itself as LocalSystem, and downloads its model on first start
+(endpoints need access to the Ollama model registry once).
+
 ## Known limitations
 
 - **AD / Azure AD / HRIS directory sync is not connected** — the schema
@@ -267,8 +306,9 @@ Caddyfile             Reverse proxy config for production
   today. Desktop capture would require per-IDE plugins or
   TLS-interception infrastructure, neither of which is built yet.
 - **Some installed apps may not appear in discovery** — the agent scans the
-  Windows Uninstall registry keys (machine-wide and per-user). Per-user
-  installs that register there (e.g. Kiro) are found; MSIX/AppX (Microsoft
-  Store) packages and portable apps with no uninstall entry are not.
+  Windows Uninstall registry keys (machine-wide, and per-user for every
+  signed-in user) and the executables of running processes. MSIX/AppX
+  (Microsoft Store) packages, and portable tools that aren't running during a
+  scan, are not found.
 - **mTLS is not implemented** — the system uses signed rotating bearer
   tokens instead (an intentional design choice).

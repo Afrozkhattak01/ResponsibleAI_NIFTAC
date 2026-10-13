@@ -106,11 +106,25 @@ if (-not $ollamaOk) {
     Write-Host "      Ollama: OK" -ForegroundColor Green
 }
 
-# .env file
+# .env file. The API refuses to start with the placeholder secrets from
+# .env.example, so a new .env gets random ones.
+function New-RandomSecret {
+    $bytes = New-Object byte[] 36
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    return ([Convert]::ToBase64String($bytes) -replace '[+/=]', '')
+}
+$placeholderPattern = '^(DB_PASSWORD|JWT_SECRET|ENROLLMENT_KEY)=(change-me|change-me-to-a-long-random-string)\s*$'
 if (-not (Test-Path $EnvFile)) {
-    Write-Host "      .env not found, creating from .env.example..." -ForegroundColor Gray
-    Copy-Item (Join-Path $ProjectRoot ".env.example") $EnvFile
-    Write-Host "      [WARNING] Edit .env and set real values for DB_PASSWORD, JWT_SECRET, ENROLLMENT_KEY" -ForegroundColor DarkYellow
+    Write-Host "      .env not found, creating it with random secrets..." -ForegroundColor Gray
+    $lines = Get-Content (Join-Path $ProjectRoot ".env.example") | ForEach-Object {
+        if ($_ -match $placeholderPattern) { "$($Matches[1])=$(New-RandomSecret)" } else { $_ }
+    }
+    Set-Content -Path $EnvFile -Value $lines -Encoding ascii
+}
+$stillPlaceholder = Get-Content $EnvFile | Where-Object { $_ -match $placeholderPattern }
+if ($stillPlaceholder) {
+    Write-Host "      [WARNING] .env still has placeholder values; the API will refuse to start. Replace them with long random strings:" -ForegroundColor DarkYellow
+    $stillPlaceholder | ForEach-Object { Write-Host "        $(($_ -split '=')[0])" -ForegroundColor DarkYellow }
 }
 Write-Host "      .env: OK" -ForegroundColor Green
 

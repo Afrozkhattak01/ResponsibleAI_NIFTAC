@@ -12,6 +12,11 @@
 ;      licensed download, not something to vendor here.
 ;   3. ISCC.exe installer\agent.iss
 ;
+; The agent service is started with -ollama-exe pointing at the bundled
+; Ollama, so the agent itself runs `ollama serve` (as LocalSystem) and pulls
+; its model (llama3.2:3b by default) on first start; endpoints need outbound
+; access to the Ollama model registry for that one download.
+;
 ; The resulting installer/dist/AIUsageMonitorAgentSetup.exe is the single
 ; EXE described in SRS §1.4/§2.2c.
 
@@ -201,8 +206,10 @@ end;
 ; and Administrators (S-1-5-32-544). SIDs, not names, so it works on
 ; non-English Windows.
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\AIUsageMonitor"" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /Q"; StatusMsg: "Restricting access to the agent's configuration..."; Flags: runhidden
-Filename: "{tmp}\OllamaSetup.exe"; Parameters: "/VERYSILENT /NORESTART"; StatusMsg: "Installing Ollama (local AI runtime)..."; Flags: skipifdoesntexist
-Filename: "{sys}\sc.exe"; Parameters: "create ""{#ServiceName}"" binPath= ""\""{app}\agent.exe\"" -config \""{commonappdata}\AIUsageMonitor\agent.json\"""" start= auto DisplayName= ""{#ServiceDisplayName}"""; StatusMsg: "Registering the agent service..."; Flags: runhidden
+; Ollama's installer defaults to the installing user's profile; put it
+; beside the agent instead, where the LocalSystem service can always run it.
+Filename: "{tmp}\OllamaSetup.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""{app}\ollama"""; StatusMsg: "Installing Ollama (local AI runtime)..."; Flags: skipifdoesntexist
+Filename: "{sys}\sc.exe"; Parameters: "create ""{#ServiceName}"" binPath= ""\""{app}\agent.exe\"" -config \""{commonappdata}\AIUsageMonitor\agent.json\"" -ollama-exe \""{app}\ollama\ollama.exe\"" -ollama-pull"" start= auto DisplayName= ""{#ServiceDisplayName}"""; StatusMsg: "Registering the agent service..."; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description ""{#ServiceName}"" ""Detects AI tool usage and flags organization-sensitive text submitted to AI tools, per company NDA policy. Detect-only, does not block."""; Flags: runhidden
 ; Tamper resistance (Security Gate Checklist): a standard non-admin user
 ; must not be able to stop, delete, or reconfigure this service — only
