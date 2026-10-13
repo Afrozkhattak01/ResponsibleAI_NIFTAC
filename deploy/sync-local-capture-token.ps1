@@ -55,8 +55,6 @@ if ([string]::IsNullOrWhiteSpace($token)) {
     exit 0
 }
 
-$policyJson = (@{ localCaptureToken = $token } | ConvertTo-Json -Compress)
-
 # Chrome and Edge each read managed storage from their OWN policy hive,
 # despite sharing the same underlying Chromium extension platform — both
 # must be written for coverage across whichever browser(s) are in use.
@@ -66,12 +64,25 @@ $browserHives = @(
 )
 
 foreach ($hive in $browserHives) {
-    New-Item -Path $hive -Force | Out-Null
-    # The "policy" value's data is the whole managed_schema.json-shaped
-    # JSON blob, not a per-key registry value — this is Chrome/Edge's
-    # documented 3rdparty managed-storage format.
-    New-ItemProperty -Path $hive -Name "policy" -Value $policyJson -PropertyType String -Force | Out-Null
-    Write-Host "Synced local capture token to $hive"
+    # Managed storage is read from a "policy" SUBKEY of the extension's key,
+    # holding one registry value per managed_schema.json property
+    # (https://www.chromium.org/administrators/configuring-policy-for-extensions/):
+    #   ...\3rdparty\extensions\<id>\policy   localCaptureToken = <token>
+    # Test-Path first: New-Item -Force on an existing registry key would wipe
+    # any other values an admin keeps there.
+    $policyKey = Join-Path $hive "policy"
+    if (-not (Test-Path $policyKey)) {
+        New-Item -Path $policyKey -Force | Out-Null
+    }
+    New-ItemProperty -Path $policyKey -Name "localCaptureToken" -Value $token -PropertyType String -Force | Out-Null
+
+    # Earlier versions of this script wrote a single "policy" VALUE holding a
+    # JSON blob at the extension key, which the browsers ignore. Remove it so
+    # it can't be mistaken for the live setting.
+    Remove-ItemProperty -Path $hive -Name "policy" -ErrorAction SilentlyContinue
+
+    Write-Host "Synced local capture token to $policyKey"
 }
 
 Write-Host "Done. Restart Chrome/Edge (or wait for their next policy refresh, ~ every few hours) for the extension to pick it up."
+Write-Host "Verify at chrome://policy (or edge://policy): the extension's row should list localCaptureToken."

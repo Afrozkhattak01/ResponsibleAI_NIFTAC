@@ -29,11 +29,12 @@ if ($Stop) {
         Write-Host "    Agent stopped." -ForegroundColor Gray
     }
 
-    # Stop Vite dev server (node process serving dashboard)
-    $nodeProcs = Get-Process -Name "node" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path -match "node" }
-    if ($nodeProcs) {
-        $nodeProcs | Stop-Process -Force
+    # Stop the dashboard's Vite dev server only. Matching on the command line
+    # leaves every other Node.js process on the machine alone.
+    $viteProcs = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match "vite" }
+    if ($viteProcs) {
+        $viteProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Write-Host "    Dashboard dev server stopped." -ForegroundColor Gray
     }
 
@@ -65,7 +66,16 @@ try {
 } catch {}
 if (-not $dockerOk) {
     Write-Host "      Docker is not running. Starting Docker Desktop..." -ForegroundColor Gray
-    Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+    # Docker Desktop installs machine-wide or per-user depending on the installer.
+    $dockerExe = @(
+        "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe",
+        "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $dockerExe) {
+        Write-Host "      [ERROR] Docker Desktop not found. Install it or start it manually." -ForegroundColor Red
+        exit 1
+    }
+    Start-Process $dockerExe
     Write-Host "      Waiting for Docker to be ready..." -ForegroundColor Gray
     $retries = 0
     while ($retries -lt 60) {
@@ -126,34 +136,46 @@ if ($apiReady) {
     Write-Host "      [WARNING] Backend API may not be ready yet." -ForegroundColor DarkYellow
 }
 
-# 3. Check if this is first run (seed needed)
+# 3. Make sure the initial admin account exists. seed_dev.py only creates it
+# when missing, so running it every time is safe. (A login probe can't tell
+# "no account yet" from "password already changed": both return 401.)
 Write-Host "`n[3/5] Checking database..." -ForegroundColor Yellow
-try {
-    $loginResp = Invoke-WebRequest -Uri "http://localhost:8000/api/v1/auth/login" `
-        -Method POST -ContentType "application/json" `
-        -Body '{"username":"admin","password":"admin123"}' `
-        -UseBasicParsing -ErrorAction Stop
-    Write-Host "      Database has admin account: OK" -ForegroundColor Green
-} catch {
-    $statusCode = $_.Exception.Response.StatusCode.value__
-    if ($statusCode -eq 401) {
-        Write-Host "      Database has admin account (password was changed): OK" -ForegroundColor Green
+$seedOutput = docker compose exec -T api python seed_dev.py 2>&1
+if ($LASTEXITCODE -eq 0) {
+    if ($seedOutput -match "Created") {
+        Write-Host "      Created initial admin account: admin / admin123 (change it at first login)" -ForegroundColor Green
     } else {
-        Write-Host "      Seeding database with initial admin account..." -ForegroundColor Gray
-        docker compose exec api python seed_dev.py 2>&1 | Out-Null
-        Write-Host "      Database seeded: admin / admin123" -ForegroundColor Green
+        Write-Host "      Admin account exists: OK" -ForegroundColor Green
     }
+} else {
+    Write-Host "      [WARNING] Could not check the admin account: $seedOutput" -ForegroundColor DarkYellow
 }
 
 # 4. Start the agent
 Write-Host "`n[4/5] Starting endpoint agent..." -ForegroundColor Yellow
 
-# Build agent if needed
-if (-not (Test-Path $AgentExe)) {
-    Write-Host "      Building agent..." -ForegroundColor Gray
-    Set-Location $AgentDir
-    go build -o agent.exe . 2>&1 | Out-Null
-    Set-Location $ProjectRoot
+# Build the agent if it's missing, or rebuild it when any Go source is newer
+# than the binary (otherwise code changes never reach the running agent).
+$goAvailable = [bool](Get-Command go -ErrorAction SilentlyContinue)
+$needsBuild = -not (Test-Path $AgentExe)
+if (-not $needsBuild) {
+    $exeTime = (Get-Item $AgentExe).LastWriteTime
+    $newerSource = Get-ChildItem -Path $AgentDir -Recurse -Include *.go, go.mod, go.sum |
+        Where-Object { $_.LastWriteTime -gt $exeTime } | Select-Object -First 1
+    $needsBuild = [bool]$newerSource
+}
+if ($needsBuild) {
+    if ($goAvailable) {
+        Write-Host "      Building agent..." -ForegroundColor Gray
+        Set-Location $AgentDir
+        go build -o agent.exe . 2>&1 | Out-Null
+        Set-Location $ProjectRoot
+    } elseif (Test-Path $AgentExe) {
+        Write-Host "      [WARNING] Agent sources changed but Go isn't installed; running the existing agent.exe" -ForegroundColor DarkYellow
+    } else {
+        Write-Host "      [ERROR] agent.exe is missing and Go isn't installed to build it." -ForegroundColor Red
+        exit 1
+    }
 }
 
 # Check if agent is already running
@@ -230,7 +252,8 @@ try {
 if ($dashRunning) {
     Write-Host "      Dashboard already running: OK" -ForegroundColor Green
 } else {
-    Start-Process -FilePath "npx" -ArgumentList "vite", "--host" -NoNewWindow -WorkingDirectory $DashDir
+    # npx is a .cmd shim on Windows; Start-Process can't launch the bare name.
+    Start-Process -FilePath "npx.cmd" -ArgumentList "vite", "--host" -NoNewWindow -WorkingDirectory $DashDir
     Start-Sleep -Seconds 4
     Write-Host "      Dashboard started: OK" -ForegroundColor Green
 }

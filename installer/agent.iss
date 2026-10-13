@@ -194,6 +194,13 @@ begin
 end;
 
 [Run]
+; agent.json holds the fleet enrollment key, the agent's bearer token, and
+; the local capture token. The folder would otherwise inherit %ProgramData%'s
+; "BUILTIN\Users: read" entry, letting any local user read all three. Drop
+; inheritance and grant only LocalSystem (S-1-5-18, the service account)
+; and Administrators (S-1-5-32-544). SIDs, not names, so it works on
+; non-English Windows.
+Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\AIUsageMonitor"" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /Q"; StatusMsg: "Restricting access to the agent's configuration..."; Flags: runhidden
 Filename: "{tmp}\OllamaSetup.exe"; Parameters: "/VERYSILENT /NORESTART"; StatusMsg: "Installing Ollama (local AI runtime)..."; Flags: skipifdoesntexist
 Filename: "{sys}\sc.exe"; Parameters: "create ""{#ServiceName}"" binPath= ""\""{app}\agent.exe\"" -config \""{commonappdata}\AIUsageMonitor\agent.json\"""" start= auto DisplayName= ""{#ServiceDisplayName}"""; StatusMsg: "Registering the agent service..."; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description ""{#ServiceName}"" ""Detects AI tool usage and flags organization-sensitive text submitted to AI tools, per company NDA policy. Detect-only, does not block."""; Flags: runhidden

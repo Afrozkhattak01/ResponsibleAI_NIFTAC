@@ -8,6 +8,13 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     # no "ports:" — keeps Postgres unreachable from outside the Docker network
+    healthcheck:
+      # The API's background jobs run their first sweep at startup, so the API
+      # must not start before the database accepts connections.
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ai_monitor"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   api:
     build:
@@ -26,7 +33,8 @@ services:
       - signing_keys:/app/backend/keys
     # no "ports:" — only Caddy is reachable from outside the Docker network
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
   caddy:
     image: caddy:2
