@@ -72,6 +72,7 @@ test("both manifests request scripting (re-injection on update) and run in all f
   for (const file of ["./manifest.json", "./manifest.firefox.json"]) {
     const manifest = require(file);
     assert.ok(manifest.permissions.includes("scripting"), `${file} lacks the scripting permission`);
+    assert.ok(manifest.permissions.includes("alarms"), `${file} lacks the alarms permission (health ping)`);
     assert.equal(manifest.content_scripts[0].all_frames, true, `${file} content script not in all frames`);
   }
 });

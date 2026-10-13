@@ -37,5 +37,41 @@
     };
   }
 
-  return { CANDIDATE_TEXT_TYPE, isCandidateTextMessage, buildCaptureRequestBody, buildCaptureRequestOptions };
+  // detectBrowser names the browser this extension runs in, from the
+  // service worker's user agent. Order matters: Edge and Opera user agents
+  // also contain "Chrome/". Brave presents a Chrome user agent and is told
+  // apart by navigator.brave.
+  function detectBrowser(userAgent, nav) {
+    const ua = userAgent || "";
+    if (/Firefox\//.test(ua)) return "Firefox";
+    if (/Edg\//.test(ua)) return "Edge";
+    if (/OPR\//.test(ua)) return "Opera";
+    if (/Vivaldi\//.test(ua)) return "Vivaldi";
+    if (nav && nav.brave) return "Brave";
+    if (/Chrome\//.test(ua)) return "Chrome";
+    return "Other";
+  }
+
+  // buildPingRequestOptions builds the extension's health check-in to the
+  // agent (POST /extension-ping). The token is sent when present, so the
+  // agent can tell "installed, no token" from "installed, wrong token"
+  // from "working".
+  function buildPingRequestOptions(ping, token) {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        browser: ping.browser,
+        extension_version: ping.extensionVersion,
+        incognito_allowed: typeof ping.incognitoAllowed === "boolean" ? ping.incognitoAllowed : null,
+      }),
+    };
+  }
+
+  return {
+    CANDIDATE_TEXT_TYPE, isCandidateTextMessage, buildCaptureRequestBody, buildCaptureRequestOptions,
+    detectBrowser, buildPingRequestOptions,
+  };
 });

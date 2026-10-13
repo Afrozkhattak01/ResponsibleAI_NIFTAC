@@ -40,3 +40,26 @@ test("buildCaptureRequestOptions still produces a request when the token is miss
 
   assert.equal(options.headers.Authorization, "Bearer ");
 });
+
+const { detectBrowser, buildPingRequestOptions } = require("./messages.js");
+
+test("detectBrowser tells Chromium-based browsers apart", () => {
+  const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";
+  assert.equal(detectBrowser(chrome, {}), "Chrome");
+  assert.equal(detectBrowser(chrome + " Edg/155.0.0.0", {}), "Edge");
+  assert.equal(detectBrowser(chrome + " OPR/120.0.0.0", {}), "Opera");
+  assert.equal(detectBrowser(chrome, { brave: {} }), "Brave");
+  assert.equal(detectBrowser("Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0", {}), "Firefox");
+  assert.equal(detectBrowser("", {}), "Other");
+});
+
+test("buildPingRequestOptions sends the token when present and omits it otherwise", () => {
+  const ping = { browser: "Edge", extensionVersion: "0.2.0", incognitoAllowed: false };
+  const withToken = buildPingRequestOptions(ping, "secret");
+  assert.equal(withToken.headers.Authorization, "Bearer secret");
+  assert.deepEqual(JSON.parse(withToken.body), { browser: "Edge", extension_version: "0.2.0", incognito_allowed: false });
+
+  const without = buildPingRequestOptions({ browser: "Edge", extensionVersion: "0.2.0" }, undefined);
+  assert.equal(without.headers.Authorization, undefined);
+  assert.equal(JSON.parse(without.body).incognito_allowed, null);
+});

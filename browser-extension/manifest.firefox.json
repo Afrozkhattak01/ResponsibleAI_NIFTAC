@@ -11,7 +11,8 @@
   },
   "permissions": [
     "storage",
-    "scripting"
+    "scripting",
+    "alarms"
   ],
   "storage": {
     "managed_schema": "managed_schema.json"

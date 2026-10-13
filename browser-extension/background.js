@@ -15,6 +15,9 @@ if (typeof importScripts === "function") {
 
 // Must match the agent's default -capture-addr flag (agent/main.go).
 const CAPTURE_API_URL = "http://127.0.0.1:8734/capture";
+const PING_URL = "http://127.0.0.1:8734/extension-ping";
+const PING_ALARM = "ai-monitor-health-ping";
+const PING_PERIOD_MINUTES = 15;
 
 // getLocalCaptureToken resolves the shared secret the agent's capture API
 // requires. In a real deployment it always comes from chrome.storage.managed
@@ -91,3 +94,43 @@ chrome.runtime.onInstalled.addListener(() => {
     });
   }
 });
+
+// Health check-in: tells the agent this extension is installed and running
+// in this browser, and whether it has a working capture token. The agent
+// reports that to the dashboard as browser coverage, so a missing token or
+// a disabled extension shows up there instead of failing silently. Sent at
+// browser startup, on install/update, and every 15 minutes.
+function isAllowedIncognitoAccess() {
+  return new Promise((resolve) => {
+    try {
+      chrome.extension.isAllowedIncognitoAccess((allowed) => resolve(allowed));
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+async function sendHealthPing() {
+  const token = await new Promise((resolve) => getLocalCaptureToken(resolve));
+  const ping = {
+    browser: AIMonitorMessages.detectBrowser(navigator.userAgent, navigator),
+    extensionVersion: chrome.runtime.getManifest().version,
+    incognitoAllowed: await isAllowedIncognitoAccess(),
+  };
+  try {
+    const response = await fetch(PING_URL, AIMonitorMessages.buildPingRequestOptions(ping, token));
+    const result = response.ok ? await response.json() : null;
+    if (result && !result.token_ok) {
+      console.error("AI Usage Monitor: the agent did not accept this extension's capture token — prompts are not being checked");
+    }
+  } catch (err) {
+    console.error("AI Usage Monitor: agent unreachable at %s — is the agent running? (%s)", PING_URL, err.message);
+  }
+}
+
+chrome.alarms.create(PING_ALARM, { periodInMinutes: PING_PERIOD_MINUTES });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === PING_ALARM) sendHealthPing();
+});
+chrome.runtime.onStartup.addListener(sendHealthPing);
+chrome.runtime.onInstalled.addListener(sendHealthPing);

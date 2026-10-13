@@ -5,7 +5,8 @@
   "description": "Internal monitoring: flags organization-sensitive text before it is submitted to browser-based AI tools, per company NDA policy. Detect-only, does not block submission.",
   "permissions": [
     "storage",
-    "scripting"
+    "scripting",
+    "alarms"
   ],
   "storage": {
     "managed_schema": "managed_schema.json"
