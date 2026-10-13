@@ -11,6 +11,9 @@ package discovery
 type ProcessInfo struct {
 	Name string
 	PID  int
+	// Path is the full executable path, when the process can be opened for
+	// querying ("" otherwise, e.g. protected system processes).
+	Path string
 }
 
 // AppInfo describes one installed application, as returned by an

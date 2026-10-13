@@ -293,3 +293,16 @@ func TestCaptureSkipsInspectionWhenMonitoringDisabledForEngine(t *testing.T) {
 		t.Fatalf("expected no flagged event while monitoring is disabled, got %+v", *flagged)
 	}
 }
+
+func TestCaptureCountsStage2FailuresItReportsAsNotFlagged(t *testing.T) {
+	entries := []gazetteer.Entry{{ListType: "department", Value: "Engineering"}}
+	h, _ := newTestHandler(nil, map[string]bool{"ChatGPT": true}, entries, fakeGenerator{err: errGeneratorDown})
+	failures := 0
+	h.OnStage2Failure = func() { failures++ }
+
+	rec := post(t, h, map[string]string{"engine": "browser", "ai_tool": "ChatGPT", "text": "ask the Engineering team"})
+
+	if rec.Code != http.StatusOK || failures != 1 {
+		t.Fatalf("expected one counted Stage 2 failure, got status %d, failures %d", rec.Code, failures)
+	}
+}

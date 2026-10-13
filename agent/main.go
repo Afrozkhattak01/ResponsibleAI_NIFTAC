@@ -15,11 +15,13 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"ai-usage-monitor/agent/captureapi"
 	"ai-usage-monitor/agent/config"
+	"ai-usage-monitor/agent/coverage"
 	"ai-usage-monitor/agent/discovery"
 	"ai-usage-monitor/agent/gazetteer"
 	"ai-usage-monitor/agent/ollama"
@@ -31,6 +33,22 @@ import (
 const serviceName = "AIUsageMonitorAgent"
 
 const agentVersion = "0.1.0-dev"
+
+// extensionStaleAfter is how long after its last ping a browser's extension
+// counts as not seen. The extension pings every 15 minutes.
+const extensionStaleAfter = 45 * time.Minute
+
+// maxPortableClassificationsPerTick bounds how many never-seen running
+// executables are sent to the local LLM per tick, so the first scan of a
+// busy PC doesn't spend many minutes classifying. The rest wait a tick.
+const maxPortableClassificationsPerTick = 10
+
+// Seams for tests: the Windows directory (processes under it are never
+// discovery candidates) and the version-resource reader.
+var (
+	systemRoot                                = os.Getenv("SystemRoot")
+	fileVersionInfo discovery.VersionInfoFunc = discovery.FileVersionInfo
+)
 
 // knownBrowserTools is the agent-side half of the Browser Engine's
 // AI-domain allowlist (SRS §2.3a) — a defense-in-depth check for
@@ -55,6 +73,10 @@ func main() {
 	captureAddr := flag.String("capture-addr", "127.0.0.1:8734", "local-only address the capture API listens on")
 	tokenRotationInterval := flag.Duration("token-rotation-interval", 24*time.Hour,
 		"how often the agent requests a fresh bearer token from the server (TRD: signed rotating token auth)")
+	ollamaExe := flag.String("ollama-exe", "",
+		"path to ollama.exe; when set, the agent runs `ollama serve` itself whenever no Ollama server answers "+
+			"at -ollama-url (the installer sets this, since Ollama's own installer only sets it up per user)")
+	ollamaPull := flag.Bool("ollama-pull", false, "download -ollama-model through Ollama when it isn't pulled yet")
 	insecureSkipVerify := flag.Bool("insecure-skip-verify", false,
 		"skip TLS certificate verification for the central server — only for a pilot using Caddy's self-signed "+
 			"internal CA before it's distributed to endpoints; never use against a production deployment")
@@ -89,6 +111,8 @@ func main() {
 	// enforce JSON; Stage 2 answers with a bare label and keeps plain text.
 	discoveryGenerator := generator.WithJSONFormat()
 	state := newLiveState()
+	browsers := coverage.NewTracker()
+	var stage2Failures atomic.Int64
 
 	captureHandler := &captureapi.Handler{
 		Entries:             state.Entries,
@@ -118,9 +142,11 @@ func main() {
 				AiTool:         e.AiTool,
 			})
 		},
-		Token:   cfg.LocalCaptureToken,
-		Enabled: state.CaptureEnabled,
+		Token:           cfg.LocalCaptureToken,
+		Enabled:         state.CaptureEnabled,
+		OnStage2Failure: func() { stage2Failures.Add(1) },
 	}
+	pingHandler := &captureapi.PingHandler{Token: cfg.LocalCaptureToken, Record: browsers.Record}
 
 	cache, err := discovery.LoadCache(classificationCachePath(*configPath))
 	if err != nil {
@@ -128,18 +154,47 @@ func main() {
 		cache = discovery.Cache{}
 	}
 	state.setFromCache(cache)
+	// Detect with the last synced name lists from the first prompt on; the
+	// first tick's fresh sync replaces them moments later.
+	loadCachedGazetteer(gazetteerCachePath(*configPath), state)
 
 	run := func(ctx context.Context) {
-		go startCaptureServer(ctx, *captureAddr, captureHandler)
+		go startCaptureServer(ctx, *captureAddr, captureHandler, pingHandler)
+		if *ollamaExe != "" {
+			go ollama.Supervise(ctx, *ollamaExe, *ollamaURL, ollamaModelsPath(*configPath), log.Printf)
+		}
 		log.Printf("agent started: pc=%s os=%s server=%s interval=%s capture=%s", cfg.PCName, cfg.OS, cfg.ServerURL, *interval, *captureAddr)
 
+		var pulling atomic.Bool
 		runLoop(ctx, *interval, func() {
-			if err := postHeartbeat(client); transport.IsUnauthorized(err) {
+			health := generator.Health()
+			if health.Status != ollama.StatusOK {
+				log.Printf("local LLM %s: %s", health.Status, health.Error)
+			}
+			if health.Status == ollama.StatusModelMissing && *ollamaPull {
+				startModelPull(ctx, generator, &pulling)
+			}
+
+			failures := stage2Failures.Swap(0)
+			err := postHeartbeat(client, heartbeatPayload{
+				AgentVersion:   agentVersion,
+				LoggedInUser:   activeConsoleUser(),
+				LlmStatus:      health.Status,
+				LlmError:       health.Error,
+				Stage2Failures: failures,
+			})
+			if err != nil {
+				stage2Failures.Add(failures) // report them with the next heartbeat instead
+			}
+			if transport.IsUnauthorized(err) {
 				reenroll(client, cfg, *configPath)
 			}
 			maybeRotateToken(client, cfg, *configPath, *tokenRotationInterval)
 			syncMonitoringConfig(client, state)
 			drainQueue(client, q)
+			// Before discovery: classifying new apps with the local LLM can
+			// take minutes, and detection shouldn't wait on it.
+			syncGazetteer(client, gazetteerCachePath(*configPath), cfg.SigningPublicKey, state)
 			if state.DiscoveryEnabled() {
 				cache = runDiscoveryTick(client, q, enumerator, discoveryGenerator, cache)
 				if err := cache.Save(classificationCachePath(*configPath)); err != nil {
@@ -149,7 +204,7 @@ func main() {
 			} else {
 				log.Printf("desktop AI discovery is switched off for this endpoint; skipping scan")
 			}
-			syncGazetteer(client, gazetteerCachePath(*configPath), cfg.SigningPublicKey, state)
+			syncBrowserCoverage(client, browsers, enumerator, time.Now())
 		})
 	}
 
@@ -183,9 +238,10 @@ func main() {
 // with the agent's outbound-only network model (§2.4). It shuts down
 // cleanly when ctx is cancelled, so a stopped Windows service doesn't
 // leave the port held by an orphaned goroutine.
-func startCaptureServer(ctx context.Context, addr string, h http.Handler) {
+func startCaptureServer(ctx context.Context, addr string, capture, ping http.Handler) {
 	mux := http.NewServeMux()
-	mux.Handle("/capture", h)
+	mux.Handle("/capture", capture)
+	mux.Handle("/extension-ping", ping)
 	srv := &http.Server{Addr: addr, Handler: mux}
 
 	go func() {
@@ -200,6 +256,42 @@ func startCaptureServer(ctx context.Context, addr string, h http.Handler) {
 	}
 }
 
+// syncBrowserCoverage reports, per browser, whether the extension is
+// checking in with a working token. Installed browsers whose extension
+// never pinged are reported too, as not seen. It's a snapshot that the next
+// tick supersedes, so a failed send is just logged, not queued.
+func syncBrowserCoverage(client *transport.Client, browsers *coverage.Tracker, enumerator discovery.Enumerator, now time.Time) {
+	apps, err := enumerator.InstalledApps()
+	if err != nil {
+		log.Printf("enumerating installed apps for browser coverage: %v", err)
+	}
+	names := make([]string, 0, len(apps))
+	for _, a := range apps {
+		names = append(names, a.Name)
+	}
+	report := coverage.Build(browsers.Pings(), coverage.InstalledBrowsers(names), now, extensionStaleAfter)
+	if err := client.Post("/api/v1/browser-coverage/sync", map[string]any{"coverage": report}); err != nil {
+		log.Printf("sending browser coverage: %v", err)
+	}
+}
+
+// startModelPull downloads the configured model in the background, one
+// pull at a time; the next tick's health check sees the result.
+func startModelPull(ctx context.Context, gen *ollama.Client, pulling *atomic.Bool) {
+	if !pulling.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer pulling.Store(false)
+		log.Printf("pulling Ollama model %s (this can take several minutes)", gen.Model())
+		if err := gen.Pull(ctx); err != nil {
+			log.Printf("pulling Ollama model: %v", err)
+			return
+		}
+		log.Printf("pulled Ollama model %s", gen.Model())
+	}()
+}
+
 // syncMonitoringConfig pulls the Configuration page toggles that apply to
 // this endpoint. On failure the last known config stays in force.
 func syncMonitoringConfig(client *transport.Client, state *liveState) {
@@ -209,6 +301,18 @@ func syncMonitoringConfig(client *transport.Client, state *liveState) {
 		return
 	}
 	state.setMonitoring(m)
+}
+
+// loadCachedGazetteer seeds detection from the name lists saved by the last
+// successful sync. A missing or unreadable cache just leaves them empty
+// until the first sync.
+func loadCachedGazetteer(cachePath string, state *liveState) {
+	snap, err := gazetteer.LoadCache(cachePath)
+	if err != nil {
+		return
+	}
+	state.setGazetteer(snap.Entries)
+	state.setStructuredIDMatcher(pii.NewStructuredIDMatcher(snap.StructuredIDPatterns))
 }
 
 func syncGazetteer(client *transport.Client, cachePath, signingPublicKey string, state *liveState) {
@@ -401,12 +505,33 @@ func runDiscoveryTick(
 	if err != nil {
 		log.Printf("enumerating installed apps: %v", err)
 	}
+	procs, err := enumerator.Processes()
+	if err != nil {
+		log.Printf("enumerating running processes: %v", err)
+	}
 	evidence := discovery.GatherEvidence(apps)
+	installedCount := len(evidence)
+	// Running executables no installed app accounts for (portable tools).
+	evidence = append(evidence, discovery.GatherEvidence(discovery.RunningApps(procs, apps, systemRoot, fileVersionInfo))...)
 
 	items := make([]map[string]string, 0, len(evidence))
-	classifiedNow := 0
-	for _, ev := range evidence {
-		if _, known := cache[ev.Fingerprint]; !known {
+	classifiedNow, portableClassified, portableDeferred := 0, 0, 0
+	seenFingerprints := map[string]bool{}
+	for i, ev := range evidence {
+		if seenFingerprints[ev.Fingerprint] {
+			continue // the same binary found both installed and running
+		}
+		seenFingerprints[ev.Fingerprint] = true
+		_, known := cache[ev.Fingerprint]
+		portable := i >= installedCount
+		if !known && portable && portableClassified >= maxPortableClassificationsPerTick {
+			portableDeferred++
+			continue
+		}
+		if !known {
+			if portable {
+				portableClassified++
+			}
 			classification, err := discovery.Classify(ev, gen)
 			if err != nil {
 				log.Printf("classifying %q: %v", ev.Name, err)
@@ -426,8 +551,20 @@ func runDiscoveryTick(
 	}
 
 	postInventorySync(client, q, items)
-	log.Printf("discovery tick: %d app(s) with evidence, %d newly classified", len(evidence), classifiedNow)
+	log.Printf("discovery tick: %d app(s) with evidence, %d newly classified", len(seenFingerprints), classifiedNow)
+	if portableDeferred > 0 {
+		log.Printf("discovery tick: %d running executable(s) left for later ticks", portableDeferred)
+	}
 	return cache
+}
+
+// heartbeatPayload mirrors the backend's HeartbeatRequest.
+type heartbeatPayload struct {
+	AgentVersion   string `json:"agent_version"`
+	LoggedInUser   string `json:"logged_in_user,omitempty"`
+	LlmStatus      string `json:"llm_status,omitempty"`
+	LlmError       string `json:"llm_error,omitempty"`
+	Stage2Failures int64  `json:"stage2_failures"`
 }
 
 // postHeartbeat is best-effort and not queued: a missed heartbeat is
@@ -435,8 +572,8 @@ func runDiscoveryTick(
 // discovery/classification/PII payload, which represents state that must
 // not be silently dropped. The error is returned so the caller can spot a
 // 401 and re-enroll.
-func postHeartbeat(client *transport.Client) error {
-	err := client.Post("/api/v1/heartbeat", map[string]string{"agent_version": agentVersion})
+func postHeartbeat(client *transport.Client, payload heartbeatPayload) error {
+	err := client.Post("/api/v1/heartbeat", payload)
 	if err != nil {
 		log.Printf("sending heartbeat: %v", err)
 	}
@@ -599,6 +736,12 @@ func defaultConfigPath() string {
 
 func queuePath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "outbox.db")
+}
+
+// ollamaModelsPath is where a supervised Ollama keeps its models: beside
+// agent.json, so it inherits that folder's SYSTEM/Administrators-only ACL.
+func ollamaModelsPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "models")
 }
 
 func gazetteerCachePath(configPath string) string {

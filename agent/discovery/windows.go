@@ -45,6 +45,7 @@ func (WindowsEnumerator) Processes() ([]ProcessInfo, error) {
 		procs = append(procs, ProcessInfo{
 			Name: windows.UTF16ToString(entry.ExeFile[:]),
 			PID:  int(entry.ProcessID),
+			Path: processImagePath(entry.ProcessID),
 		})
 
 		if err := windows.Process32Next(snapshot, &entry); err != nil {
@@ -57,23 +58,106 @@ func (WindowsEnumerator) Processes() ([]ProcessInfo, error) {
 	return procs, nil
 }
 
+// processImagePath returns a process's full executable path, or "" when
+// the process can't be opened (protected processes, or other users'
+// processes when the agent isn't running as LocalSystem).
+func processImagePath(pid uint32) string {
+	if pid == 0 {
+		return ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:size])
+}
+
+// FileVersionInfo reads ProductName and CompanyName from an executable's
+// version resource, using its first declared language. Either is "" when
+// absent. It is a VersionInfoFunc for RunningApps.
+func FileVersionInfo(path string) (product, company string) {
+	size, err := windows.GetFileVersionInfoSize(path, nil)
+	if err != nil || size == 0 {
+		return "", ""
+	}
+	data := make([]byte, size)
+	if err := windows.GetFileVersionInfo(path, 0, size, unsafe.Pointer(&data[0])); err != nil {
+		return "", ""
+	}
+
+	var translation unsafe.Pointer
+	var translationLen uint32
+	if err := windows.VerQueryValue(unsafe.Pointer(&data[0]), `\VarFileInfo\Translation`, unsafe.Pointer(&translation), &translationLen); err != nil || translationLen < 4 {
+		return "", ""
+	}
+	lang := *(*uint16)(translation)
+	codepage := *(*uint16)(unsafe.Add(translation, 2))
+	prefix := fmt.Sprintf(`\StringFileInfo\%04x%04x\`, lang, codepage)
+
+	read := func(field string) string {
+		var value unsafe.Pointer
+		var valueLen uint32
+		if err := windows.VerQueryValue(unsafe.Pointer(&data[0]), prefix+field, unsafe.Pointer(&value), &valueLen); err != nil || valueLen == 0 {
+			return ""
+		}
+		return windows.UTF16PtrToString((*uint16)(value))
+	}
+	return read("ProductName"), read("CompanyName")
+}
+
+type uninstallRoot struct {
+	root registry.Key
+	path string
+}
+
+const uninstallSubkey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
+
 // uninstallKeyRoots are the standard locations Windows installers register
 // an uninstall entry (and therefore a DisplayName) under: 64-bit apps,
 // 32-bit apps on a 64-bit OS, and per-user installs.
-var uninstallKeyRoots = []struct {
-	root registry.Key
-	path string
-}{
-	{registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`},
+var uninstallKeyRoots = []uninstallRoot{
+	{registry.LOCAL_MACHINE, uninstallSubkey},
 	{registry.LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall`},
-	{registry.CURRENT_USER, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`},
+	{registry.CURRENT_USER, uninstallSubkey},
+}
+
+// loadedUserHives returns the per-user uninstall keys of every user whose
+// profile is loaded (anyone signed in). Under LocalSystem, CURRENT_USER is
+// the system account's own hive, so this is the only way to see per-user
+// installs such as Kiro or a user-scope VS Code. A non-elevated console run
+// can only open its own hive, which CURRENT_USER already covers; the rest
+// fail to open and are skipped.
+func loadedUserHives() []uninstallRoot {
+	users, err := registry.OpenKey(registry.USERS, "", registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil
+	}
+	defer users.Close()
+	names, err := users.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil
+	}
+	var roots []uninstallRoot
+	for _, sid := range names {
+		if IsUserHiveSID(sid) {
+			roots = append(roots, uninstallRoot{registry.USERS, sid + `\` + uninstallSubkey})
+		}
+	}
+	return roots
 }
 
 func (WindowsEnumerator) InstalledApps() ([]AppInfo, error) {
 	var apps []AppInfo
 	seen := map[string]bool{}
 
-	for _, root := range uninstallKeyRoots {
+	for _, root := range append(append([]uninstallRoot(nil), uninstallKeyRoots...), loadedUserHives()...) {
 		entries, err := readUninstallEntries(root.root, root.path)
 		if err != nil {
 			continue // key may legitimately not exist on this machine (e.g. no 32-bit apps)

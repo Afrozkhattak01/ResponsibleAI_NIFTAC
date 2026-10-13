@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"ai-usage-monitor/agent/config"
+	"ai-usage-monitor/agent/coverage"
 	"ai-usage-monitor/agent/discovery"
+	"ai-usage-monitor/agent/gazetteer"
 	"ai-usage-monitor/agent/queue"
 	"ai-usage-monitor/agent/transport"
 )
@@ -19,11 +22,12 @@ import (
 // fakeEnumerator is a test double for discovery.Enumerator so discovery-loop
 // tests don't depend on real OS instrumentation.
 type fakeEnumerator struct {
-	apps []discovery.AppInfo
-	err  error
+	apps  []discovery.AppInfo
+	procs []discovery.ProcessInfo
+	err   error
 }
 
-func (f fakeEnumerator) Processes() ([]discovery.ProcessInfo, error) { return nil, nil }
+func (f fakeEnumerator) Processes() ([]discovery.ProcessInfo, error) { return f.procs, nil }
 func (f fakeEnumerator) InstalledApps() ([]discovery.AppInfo, error) { return f.apps, f.err }
 
 // fakeGenerator is a test double for discovery.Generator. calls tracks how
@@ -581,7 +585,7 @@ func TestReenrollReplacesRejectedTokenAndPersistsIt(t *testing.T) {
 		t.Fatalf("expected the new token persisted, got %+v (%v)", persisted, err)
 	}
 
-	_ = postHeartbeat(client)
+	_ = postHeartbeat(client, heartbeatPayload{AgentVersion: agentVersion})
 	if heartbeatAuth != "Bearer fresh-token" {
 		t.Errorf("expected later requests to use the new token, got %q", heartbeatAuth)
 	}
@@ -595,7 +599,7 @@ func TestPostHeartbeatReportsUnauthorized(t *testing.T) {
 	})
 	client := transport.New(server.URL, "dead-token")
 
-	if err := postHeartbeat(client); !transport.IsUnauthorized(err) {
+	if err := postHeartbeat(client, heartbeatPayload{AgentVersion: agentVersion}); !transport.IsUnauthorized(err) {
 		t.Fatalf("expected an unauthorized error, got %v", err)
 	}
 }
@@ -670,5 +674,133 @@ func TestLoadOrEnrollExplainsAlreadyEnrolledRefusal(t *testing.T) {
 	_, err := loadOrEnroll(filepath.Join(t.TempDir(), "agent.json"))
 	if err == nil || !transport.IsConflict(err) {
 		t.Fatalf("expected an already-enrolled error, got %v", err)
+	}
+}
+
+func TestPostHeartbeatSendsConsoleUserAndLLMHealth(t *testing.T) {
+	var body map[string]any
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/heartbeat": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		},
+	})
+
+	err := postHeartbeat(transport.New(server.URL, "token"), heartbeatPayload{
+		AgentVersion: "1.0", LoggedInUser: `CORP\alice`, LlmStatus: "unreachable", LlmError: "connection refused",
+		Stage2Failures: 4,
+	})
+	if err != nil {
+		t.Fatalf("postHeartbeat failed: %v", err)
+	}
+	if body["logged_in_user"] != `CORP\alice` || body["llm_status"] != "unreachable" || body["stage2_failures"] != float64(4) {
+		t.Fatalf("unexpected heartbeat body: %+v", body)
+	}
+}
+
+func TestSyncBrowserCoverageReportsPingsAndUnseenInstalledBrowsers(t *testing.T) {
+	var body struct {
+		Coverage []map[string]any `json:"coverage"`
+	}
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/browser-coverage/sync": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		},
+	})
+	now := time.Now()
+	tracker := coverage.NewTracker()
+	tracker.Record(coverage.Ping{Browser: "Chrome", State: coverage.StateNoToken, At: now})
+	enum := fakeEnumerator{apps: []discovery.AppInfo{{Name: "Google Chrome"}, {Name: "Mozilla Firefox (x64 en-US)"}, {Name: "Git"}}}
+
+	syncBrowserCoverage(transport.New(server.URL, "token"), tracker, enum, now)
+
+	if len(body.Coverage) != 2 {
+		t.Fatalf("expected Chrome and Firefox, got %+v", body.Coverage)
+	}
+	if body.Coverage[0]["browser_name"] != "Chrome" || body.Coverage[0]["coverage_state"] != "no_token" {
+		t.Errorf("unexpected Chrome row: %+v", body.Coverage[0])
+	}
+	if body.Coverage[1]["browser_name"] != "Firefox" || body.Coverage[1]["coverage_state"] != "not_seen" {
+		t.Errorf("unexpected Firefox row: %+v", body.Coverage[1])
+	}
+}
+
+func TestRunDiscoveryTickClassifiesPortableRunningExecutables(t *testing.T) {
+	server, _ := newTestServer(t, nil)
+	client := transport.New(server.URL, "issued-token")
+	q, err := queue.Open(filepath.Join(t.TempDir(), "outbox.db"))
+	if err != nil {
+		t.Fatalf("opening queue: %v", err)
+	}
+	defer q.Close()
+
+	installed := tempApp(t, "installed-tool", "installed binary")
+	portable := tempApp(t, "lmstudio", "portable binary")
+	enum := fakeEnumerator{
+		apps: []discovery.AppInfo{installed},
+		procs: []discovery.ProcessInfo{
+			{Name: "lmstudio.exe", Path: portable.Path},
+			{Name: "installed-tool.exe", Path: installed.Path},
+		},
+	}
+	gen := &fakeGenerator{response: `{"is_ai_product": true, "category": "llm_chat", "product_name_guess": "lmstudio", "confidence": "high"}`}
+
+	cache := runDiscoveryTick(client, q, enum, gen, discovery.Cache{})
+
+	if gen.calls != 2 || len(cache) != 2 {
+		t.Fatalf("expected the installed app and the portable executable classified once each, got %d calls, cache %+v", gen.calls, cache)
+	}
+}
+
+func TestRunDiscoveryTickCapsPortableClassificationsPerTick(t *testing.T) {
+	server, _ := newTestServer(t, nil)
+	client := transport.New(server.URL, "issued-token")
+	q, err := queue.Open(filepath.Join(t.TempDir(), "outbox.db"))
+	if err != nil {
+		t.Fatalf("opening queue: %v", err)
+	}
+	defer q.Close()
+
+	var procs []discovery.ProcessInfo
+	for i := 0; i < maxPortableClassificationsPerTick+3; i++ {
+		app := tempApp(t, fmt.Sprintf("tool%d", i), fmt.Sprintf("binary %d", i))
+		procs = append(procs, discovery.ProcessInfo{Name: app.Name, Path: app.Path})
+	}
+	gen := &fakeGenerator{response: `{"is_ai_product": false, "category": "", "product_name_guess": "x", "confidence": "high"}`}
+
+	cache := runDiscoveryTick(client, q, fakeEnumerator{procs: procs}, gen, discovery.Cache{})
+	if gen.calls != maxPortableClassificationsPerTick {
+		t.Fatalf("expected %d classifications this tick, got %d", maxPortableClassificationsPerTick, gen.calls)
+	}
+
+	runDiscoveryTick(client, q, fakeEnumerator{procs: procs}, gen, cache)
+	if gen.calls != maxPortableClassificationsPerTick+3 {
+		t.Fatalf("expected the deferred executables classified on the next tick, got %d calls in total", gen.calls)
+	}
+}
+
+func TestLoadCachedGazetteerSeedsDetectionAtStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gazetteer_cache.json")
+	snap := gazetteer.Snapshot{
+		Entries:              []gazetteer.Entry{{ListType: "personnel", Value: "Jane Doe"}},
+		StructuredIDPatterns: []gazetteer.StructuredIDPattern{{Label: "CNIC", Pattern: `\d{5}-\d{7}-\d`}},
+	}
+	if err := gazetteer.SaveCache(path, snap); err != nil {
+		t.Fatalf("saving cache: %v", err)
+	}
+	state := newLiveState()
+
+	loadCachedGazetteer(path, state)
+
+	if len(state.Entries()) != 1 || state.Entries()[0].Value != "Jane Doe" {
+		t.Fatalf("expected the cached entries loaded, got %+v", state.Entries())
+	}
+	if !state.StructuredIDMatcher().Match("ID 35202-1234567-1") {
+		t.Fatal("expected the cached structured ID patterns loaded")
+	}
+
+	empty := newLiveState()
+	loadCachedGazetteer(filepath.Join(t.TempDir(), "missing.json"), empty)
+	if len(empty.Entries()) != 0 {
+		t.Fatalf("expected no entries without a cache, got %+v", empty.Entries())
 	}
 }

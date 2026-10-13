@@ -51,6 +51,10 @@ type Handler struct {
 	// OnFlagged is invoked once for each flagged event (wired to
 	// sendPiiEvent in main.go).
 	OnFlagged func(FlaggedEvent)
+	// OnStage2Failure is called each time a prompt couldn't get its Stage 2
+	// check (local LLM down or erroring) and was therefore reported as not
+	// flagged. The agent counts these and reports them on its heartbeat.
+	OnStage2Failure func()
 	// Enabled reports whether monitoring is currently switched on for an
 	// engine ("browser" or "local_ai"), per the admin's Configuration page
 	// toggles. When it reports false the text is not inspected at all and
@@ -118,6 +122,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Fail open: v1 is detect-only, so a Stage 2 outage should never
 		// block the caller — just log it and report nothing flagged.
 		log.Printf("stage 2 classification failed, treating as not flagged: %v", err)
+		if h.OnStage2Failure != nil {
+			h.OnStage2Failure()
+		}
 		writeFlagged(w, false)
 		return
 	}
