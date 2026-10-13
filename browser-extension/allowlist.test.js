@@ -44,3 +44,34 @@ test("no two allowlist entries claim the same hostname", () => {
     }
   }
 });
+
+test("getConfigForHostname maps copilot.com (where copilot.microsoft.com now redirects) to Copilot", () => {
+  assert.equal(getConfigForHostname("copilot.com").toolName, "Microsoft Copilot");
+  assert.equal(getConfigForHostname("www.copilot.com").toolName, "Microsoft Copilot");
+});
+
+test("Perplexity tries its contenteditable #ask-input before any textarea", () => {
+  assert.equal(getConfigForHostname("www.perplexity.ai").selectors[0], "#ask-input");
+});
+
+test("every allowlisted hostname is matched and permitted by both manifests", () => {
+  for (const file of ["./manifest.json", "./manifest.firefox.json"]) {
+    const manifest = require(file);
+    const matches = manifest.content_scripts[0].matches;
+    for (const entry of ALLOWLIST) {
+      for (const host of entry.hostnames) {
+        const pattern = `https://${host}/*`;
+        assert.ok(matches.includes(pattern), `${file} content_scripts.matches lacks ${pattern}`);
+        assert.ok(manifest.host_permissions.includes(pattern), `${file} host_permissions lacks ${pattern}`);
+      }
+    }
+  }
+});
+
+test("both manifests request scripting (re-injection on update) and run in all frames", () => {
+  for (const file of ["./manifest.json", "./manifest.firefox.json"]) {
+    const manifest = require(file);
+    assert.ok(manifest.permissions.includes("scripting"), `${file} lacks the scripting permission`);
+    assert.equal(manifest.content_scripts[0].all_frames, true, `${file} content script not in all frames`);
+  }
+});

@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "description": "Internal monitoring: flags organization-sensitive text before it is submitted to browser-based AI tools, per company NDA policy. Detect-only, does not block submission.",
   "permissions": [
-    "storage"
+    "storage",
+    "scripting"
   ],
   "storage": {
     "managed_schema": "managed_schema.json"
@@ -16,6 +17,8 @@
     "https://claude.ai/*",
     "https://gemini.google.com/*",
     "https://copilot.microsoft.com/*",
+    "https://copilot.com/*",
+    "https://www.copilot.com/*",
     "https://www.perplexity.ai/*",
     "https://perplexity.ai/*",
     "https://chat.deepseek.com/*"
@@ -31,6 +34,8 @@
         "https://claude.ai/*",
         "https://gemini.google.com/*",
         "https://copilot.microsoft.com/*",
+        "https://copilot.com/*",
+        "https://www.copilot.com/*",
         "https://www.perplexity.ai/*",
         "https://perplexity.ai/*",
         "https://chat.deepseek.com/*"
@@ -41,7 +46,8 @@
         "messages.js",
         "content-script.js"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ],
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtGRzGJFILUh+06kVDoJy2ybDgzGtUMwLytM2FjDGutjWVYO2yFAsjdU4w05Q9JRHLybQQEdrD/iZ/gHwD5M8kL4tSQ94qfgcAUzi3vfVoAJkNzSgeOC5M+21i7s+nVvAeTorUuSOC8x/7tc/rHfLNbkBL9cewGqe7rX9e7mWAUMdkt4JadgN28qsUuNJWP5EH+wUGhCUUkowdxWprnD96PYfIVAAzIqnWIBVYdbI2LhJIhyh2cdZUyynlmr8B5qPqexaxsR3WdElNWI/b97boG19iru/XIVMRlNUwGo4GGGUTHQKQ0SggMtv63yld1aiqZ0650OrBha5dFD4NywjrQIDAQAB"

@@ -73,3 +73,21 @@ chrome.runtime.onMessage.addListener((message) => {
       });
   });
 });
+
+// Content scripts declared in the manifest only run on pages loaded AFTER the
+// extension starts. On install, on update and on every reload, the copies in
+// already-open AI tabs are orphaned (chrome.runtime disappears), so prompts
+// typed there would be lost until the tab is refreshed. Inject a fresh copy
+// into every matching tab; content-script.js makes the newest copy the only
+// one that acts.
+chrome.runtime.onInstalled.addListener(() => {
+  for (const entry of chrome.runtime.getManifest().content_scripts || []) {
+    chrome.tabs.query({ url: entry.matches }, (tabs) => {
+      for (const tab of tabs || []) {
+        chrome.scripting
+          .executeScript({ target: { tabId: tab.id, allFrames: true }, files: entry.js })
+          .catch((err) => console.warn("AI Usage Monitor: could not re-inject into tab %d (%s)", tab.id, err.message));
+      }
+    });
+  }
+});

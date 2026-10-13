@@ -9,7 +9,10 @@
       "strict_min_version": "115.0"
     }
   },
-  "permissions": ["storage"],
+  "permissions": [
+    "storage",
+    "scripting"
+  ],
   "storage": {
     "managed_schema": "managed_schema.json"
   },
@@ -20,12 +23,17 @@
     "https://claude.ai/*",
     "https://gemini.google.com/*",
     "https://copilot.microsoft.com/*",
+    "https://copilot.com/*",
+    "https://www.copilot.com/*",
     "https://www.perplexity.ai/*",
     "https://perplexity.ai/*",
     "https://chat.deepseek.com/*"
   ],
   "background": {
-    "scripts": ["messages.js", "background.js"]
+    "scripts": [
+      "messages.js",
+      "background.js"
+    ]
   },
   "content_scripts": [
     {
@@ -35,12 +43,20 @@
         "https://claude.ai/*",
         "https://gemini.google.com/*",
         "https://copilot.microsoft.com/*",
+        "https://copilot.com/*",
+        "https://www.copilot.com/*",
         "https://www.perplexity.ai/*",
         "https://perplexity.ai/*",
         "https://chat.deepseek.com/*"
       ],
-      "js": ["allowlist.js", "capture.js", "messages.js", "content-script.js"],
-      "run_at": "document_idle"
+      "js": [
+        "allowlist.js",
+        "capture.js",
+        "messages.js",
+        "content-script.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ]
 }

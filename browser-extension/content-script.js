@@ -7,11 +7,28 @@
   const config = AIMonitorAllowlist.getConfigForHostname(location.hostname);
   if (!config) return;
 
+  // background.js re-injects this script into already-open tabs whenever the
+  // extension is installed, updated or reloaded. The copy injected before
+  // that reload is orphaned (chrome.runtime is gone) but its listeners stay
+  // attached, so each copy claims the page and only the newest one acts.
+  const instanceId = `${Date.now()}-${Math.random()}`;
+  globalThis.__aiMonitorActiveInstance = instanceId;
+
+  const SEND_BUTTON_SELECTOR =
+    'button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="send"], button.send-button, button[type="submit"]';
+
   let inputElement = null;
   let lastCapture = null;
 
+  function isActive() {
+    if (globalThis.__aiMonitorActiveInstance !== instanceId) return false;
+    // An orphaned copy whose extension context was invalidated by a reload.
+    return typeof chrome !== "undefined" && !!chrome.runtime && !!chrome.runtime.id;
+  }
+
   function ensureInputElement() {
-    if (inputElement && document.contains(inputElement)) return inputElement;
+    // isConnected (not document.contains) also holds for elements inside shadow roots.
+    if (inputElement && inputElement.isConnected) return inputElement;
     inputElement = AIMonitorCapture.findInputElement(config, document);
     return inputElement;
   }
@@ -25,29 +42,36 @@
     if (!AIMonitorCapture.shouldCapture(text, lastCapture, now)) return;
 
     lastCapture = { text: text.trim(), time: now };
-    chrome.runtime.sendMessage({
-      type: AIMonitorMessages.CANDIDATE_TEXT_TYPE,
-      engine: "browser",
-      aiTool: config.toolName,
-      text: text.trim(),
-    });
+    try {
+      chrome.runtime.sendMessage({
+        type: AIMonitorMessages.CANDIDATE_TEXT_TYPE,
+        engine: "browser",
+        aiTool: config.toolName,
+        text: text.trim(),
+      });
+    } catch (_) {
+      // The extension was reloaded between isActive() and here; the
+      // re-injected copy handles this page from now on.
+    }
   }
 
+  // composedPath() rather than event.target: events from inside a shadow
+  // root are retargeted to the shadow host by the time they reach document.
   function handleKeydown(event) {
-    if (!AIMonitorCapture.isSubmitKeyEvent(event)) return;
+    if (!isActive() || !AIMonitorCapture.isSubmitKeyEvent(event)) return;
     const target = ensureInputElement();
-    if (!target || (event.target !== target && !target.contains(event.target))) return;
+    if (!target || !event.composedPath().includes(target)) return;
     captureAndSend();
   }
 
   function handleClick(event) {
-    const el = event.target.closest('button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="send"], button.send-button, button[type="submit"]');
-    if (!el) return;
-    captureAndSend();
+    if (!isActive()) return;
+    const onSendButton = event.composedPath().some((el) => el instanceof Element && el.matches(SEND_BUTTON_SELECTOR));
+    if (onSendButton) captureAndSend();
   }
 
   function handleSubmit(event) {
-    if (event.target.tagName === "FORM") {
+    if (isActive() && event.target.tagName === "FORM") {
       captureAndSend();
     }
   }
@@ -56,7 +80,20 @@
   document.addEventListener("click", handleClick, true);
   document.addEventListener("submit", handleSubmit, true);
 
-  const observer = new MutationObserver(() => ensureInputElement());
+  // Chat UIs mutate constantly while answers stream in; look for the input
+  // at most a few times a second instead of on every mutation.
+  let pendingLookup = null;
+  const observer = new MutationObserver(() => {
+    if (!isActive()) {
+      observer.disconnect();
+      return;
+    }
+    if (pendingLookup) return;
+    pendingLookup = setTimeout(() => {
+      pendingLookup = null;
+      ensureInputElement();
+    }, 250);
+  });
   observer.observe(document.documentElement, { childList: true, subtree: true });
   ensureInputElement();
 })();

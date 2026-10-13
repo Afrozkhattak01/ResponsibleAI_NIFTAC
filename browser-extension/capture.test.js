@@ -90,3 +90,45 @@ test("rankCandidates returns null when every candidate is hidden", () => {
   ];
   assert.equal(rankCandidates(candidates), null);
 });
+
+// Minimal DOM stand-ins: an element knows its tag, attributes, children and
+// optional open shadow root; querySelector supports "tag", "#id" and "*".
+function el(tag, { id, children = [], shadow } = {}) {
+  const node = { tagName: tag.toUpperCase(), id, children, shadowRoot: shadow || null };
+  return node;
+}
+function root(children) {
+  const all = (n) => n.children.flatMap((c) => [c, ...all(c)]);
+  const matches = (n, sel) => sel === "*" || (sel.startsWith("#") ? n.id === sel.slice(1) : n.tagName === sel.toUpperCase());
+  const r = {
+    children,
+    querySelectorAll: (sel) => all(r).filter((n) => sel.split(",").some((s) => matches(n, s.trim()))),
+    querySelector: (sel) => r.querySelectorAll(sel)[0] || null,
+  };
+  return r;
+}
+
+const { queryDeep, queryAllDeep, findInputElement } = require("./capture.js");
+
+test("queryDeep finds an element inside nested open shadow roots", () => {
+  const inner = el("textarea", { id: "prompt" });
+  const doc = root([el("app-shell", { shadow: root([el("chat-box", { shadow: root([inner]) })]) })]);
+  assert.equal(queryDeep(doc, "#prompt"), inner);
+});
+
+test("queryDeep prefers the light DOM match", () => {
+  const light = el("textarea", { id: "prompt" });
+  const doc = root([light, el("x-widget", { shadow: root([el("textarea", { id: "prompt" })]) })]);
+  assert.equal(queryDeep(doc, "#prompt"), light);
+});
+
+test("queryAllDeep collects matches from the light DOM and shadow roots", () => {
+  const doc = root([el("textarea"), el("x-widget", { shadow: root([el("textarea")]) })]);
+  assert.equal(queryAllDeep(doc, "textarea").length, 2);
+});
+
+test("findInputElement resolves a site selector that lives in a shadow root", () => {
+  const inner = el("textarea", { id: "ask-input" });
+  const doc = root([el("x-composer", { shadow: root([inner]) })]);
+  assert.equal(findInputElement({ selectors: ["#ask-input"] }, doc), inner);
+});

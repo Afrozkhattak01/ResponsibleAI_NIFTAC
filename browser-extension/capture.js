@@ -42,16 +42,49 @@
     return best;
   }
 
+  // shadowRootsUnder lists every open shadow root below root, depth-first.
+  // Closed shadow roots are unreachable from a content script by design.
+  function shadowRootsUnder(root) {
+    const roots = [];
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) {
+        roots.push(el.shadowRoot, ...shadowRootsUnder(el.shadowRoot));
+      }
+    }
+    return roots;
+  }
+
+  // queryDeep is querySelector that also searches open shadow roots, so a
+  // prompt box rendered inside a web component is still found. The light
+  // DOM is tried first; shadow roots are only walked when it has no match.
+  function queryDeep(root, selector) {
+    const direct = root.querySelector(selector);
+    if (direct) return direct;
+    for (const shadow of shadowRootsUnder(root)) {
+      const el = shadow.querySelector(selector);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function queryAllDeep(root, selector) {
+    const found = Array.from(root.querySelectorAll(selector));
+    for (const shadow of shadowRootsUnder(root)) {
+      found.push(...shadow.querySelectorAll(selector));
+    }
+    return found;
+  }
+
   function findInputElement(config, doc) {
     for (const selector of config.selectors) {
-      const el = doc.querySelector(selector);
+      const el = queryDeep(doc, selector);
       if (el) return el;
     }
     return findGenericFallback(doc);
   }
 
   function findGenericFallback(doc) {
-    const elements = Array.from(doc.querySelectorAll('textarea, [contenteditable="true"]'));
+    const elements = queryAllDeep(doc, 'textarea, [contenteditable="true"]');
     const descriptors = elements.map((el) => {
       const rect = el.getBoundingClientRect();
       return { el, isVisible: rect.width > 0 && rect.height > 0, area: rect.width * rect.height };
@@ -60,5 +93,8 @@
     return winner ? winner.el : null;
   }
 
-  return { extractText, isSubmitKeyEvent, shouldCapture, rankCandidates, findInputElement, findGenericFallback, DEBOUNCE_MS };
+  return {
+    extractText, isSubmitKeyEvent, shouldCapture, rankCandidates, findInputElement, findGenericFallback,
+    queryDeep, queryAllDeep, DEBOUNCE_MS,
+  };
 });

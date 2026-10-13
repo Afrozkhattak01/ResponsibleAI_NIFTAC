@@ -45,13 +45,15 @@
     },
     {
       toolName: "Microsoft Copilot",
-      hostnames: ["copilot.microsoft.com"],
-      selectors: ["textarea#userInput", '#searchbox textarea', "textarea"],
+      // copilot.microsoft.com now redirects to copilot.com.
+      hostnames: ["copilot.microsoft.com", "copilot.com", "www.copilot.com"],
+      selectors: ["textarea#userInput", '#searchbox textarea', "textarea", '[contenteditable="true"][role="textbox"]'],
     },
     {
       toolName: "Perplexity",
       hostnames: ["www.perplexity.ai", "perplexity.ai"],
-      selectors: ["textarea[placeholder]", "textarea"],
+      // The prompt box became a contenteditable div#ask-input (Lexical editor).
+      selectors: ["#ask-input", 'div[contenteditable="true"][role="textbox"]', "textarea[placeholder]", "textarea"],
     },
     {
       toolName: "DeepSeek",
