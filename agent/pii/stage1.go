@@ -6,6 +6,7 @@ package pii
 
 import (
 	"strings"
+	"unicode"
 
 	"ai-usage-monitor/agent/gazetteer"
 )
@@ -31,16 +32,29 @@ type Stage1Match struct {
 
 // EvaluateStage1 scans text against the gazetteer: personnel and project
 // entries are fuzzy-matched (SRS: "catching typos, partial mentions, and
-// minor variations"), department entries are exact-substring matched only
+// minor variations"), department entries are exact whole-word matched only
 // ("direct match against department name list" — no fuzzy tier).
+//
+// Department names are often ordinary words ("Research", "Operations", "IT"),
+// so two guards keep everyday text from being flagged:
+//   - the match is case-sensitive, because a department is a proper noun:
+//     "the Research team" matches, "can you research flights" and "is it
+//     done" (for "IT") do not;
+//   - a hit is borderline, never clear, so Stage 2 still confirms the text is
+//     about the organization (e.g. a sentence that merely starts with
+//     "Research").
+//
+// The Similarity sits at the bottom of the borderline band so a fuzzy
+// personnel/project near-miss in the same text keeps its more specific
+// category.
 func EvaluateStage1(text string, entries []gazetteer.Entry) []Stage1Match {
 	var matches []Stage1Match
 
 	for _, entry := range entries {
 		if entry.ListType == "department" {
-			if containsFold(text, entry.Value) {
+			if containsWords(text, entry.Value, true) {
 				matches = append(matches, Stage1Match{
-					ListType: entry.ListType, Value: entry.Value, Similarity: 1.0, Tier: TierClear,
+					ListType: entry.ListType, Value: entry.Value, Similarity: borderlineLow, Tier: TierBorderline,
 				})
 			}
 			continue
@@ -63,8 +77,8 @@ func EvaluateStage1(text string, entries []gazetteer.Entry) []Stage1Match {
 // multi-word gazetteer entry (e.g. "Jane Doe") can be found anywhere
 // inside a longer sentence rather than requiring text to equal it exactly.
 func bestWindowSimilarity(text, target string) float64 {
-	tokens := strings.Fields(text)
-	targetWords := strings.Fields(target)
+	tokens := words(text)
+	targetWords := words(target)
 	windowSize := len(targetWords)
 	if windowSize == 0 || len(tokens) < windowSize {
 		return 0
@@ -80,8 +94,36 @@ func bestWindowSimilarity(text, target string) float64 {
 	return best
 }
 
-func containsFold(text, substr string) bool {
-	return strings.Contains(strings.ToLower(text), strings.ToLower(substr))
+// words splits text on whitespace and trims punctuation from each word's
+// ends, so "Raven?" or "Ahmed," compare as "Raven" and "Ahmed" — otherwise
+// the stray character alone costs enough similarity to push an exact
+// mention below the clear threshold. Inner punctuation ("O'Brien") is kept.
+func words(text string) []string {
+	fields := strings.Fields(text)
+	out := fields[:0]
+	for _, f := range fields {
+		if w := strings.TrimFunc(f, unicode.IsPunct); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// containsWords reports whether phrase appears in text as a run of whole
+// words, so "Finance" matches "the Finance team" but not "refinanced".
+func containsWords(text, phrase string, caseSensitive bool) bool {
+	tokens, target := words(text), words(phrase)
+	if len(target) == 0 {
+		return false
+	}
+	want := strings.Join(target, " ")
+	for i := 0; i+len(target) <= len(tokens); i++ {
+		got := strings.Join(tokens[i:i+len(target)], " ")
+		if got == want || (!caseSensitive && strings.EqualFold(got, want)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Similarity returns a normalized [0,1] score based on Levenshtein edit

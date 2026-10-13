@@ -20,10 +20,53 @@ type liveState struct {
 	toolFingerprints map[string]string // AI product name -> fingerprint
 	gaz              []gazetteer.Entry
 	structuredID     *pii.StructuredIDMatcher
+	monitoring       MonitoringConfig
+}
+
+// MonitoringConfig mirrors the backend's EffectiveConfig (GET
+// /api/v1/agent/config): the Configuration page toggles resolved for this
+// endpoint.
+type MonitoringConfig struct {
+	WebExtensionEnabled         bool   `json:"web_extension_enabled"`
+	DesktopDiscoveryEnabled     bool   `json:"desktop_discovery_enabled"`
+	DesktopPiiMonitoringEnabled bool   `json:"desktop_pii_monitoring_enabled"`
+	Source                      string `json:"source"`
+}
+
+// defaultMonitoring matches the server's system default (everything on),
+// used until the first successful config pull so a fresh or offline agent
+// keeps monitoring rather than silently doing nothing.
+var defaultMonitoring = MonitoringConfig{
+	WebExtensionEnabled: true, DesktopDiscoveryEnabled: true, DesktopPiiMonitoringEnabled: true, Source: "system-default",
 }
 
 func newLiveState() *liveState {
-	return &liveState{tools: map[string]bool{}, toolFingerprints: map[string]string{}}
+	return &liveState{tools: map[string]bool{}, toolFingerprints: map[string]string{}, monitoring: defaultMonitoring}
+}
+
+func (s *liveState) setMonitoring(m MonitoringConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.monitoring = m
+}
+
+// CaptureEnabled reports whether prompt monitoring is on for a capture engine.
+func (s *liveState) CaptureEnabled(engine string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch engine {
+	case "browser":
+		return s.monitoring.WebExtensionEnabled
+	case "local_ai":
+		return s.monitoring.DesktopPiiMonitoringEnabled
+	}
+	return false
+}
+
+func (s *liveState) DiscoveryEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.monitoring.DesktopDiscoveryEnabled
 }
 
 func (s *liveState) AllowedTools() map[string]bool {

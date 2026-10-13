@@ -17,6 +17,7 @@ import (
 type Client struct {
 	baseURL    string
 	model      string
+	format     string
 	httpClient *http.Client
 }
 
@@ -28,10 +29,22 @@ func New(baseURL, model string) *Client {
 	}
 }
 
+// WithJSONFormat returns a copy of c that asks Ollama to constrain the
+// model's output to valid JSON. Small local models otherwise drift from
+// the requested shape (e.g. `"confidence": high` with no quotes), which
+// fails parsing and leaves the request to be retried forever. Only use it
+// for prompts whose answer is a JSON object.
+func (c *Client) WithJSONFormat() *Client {
+	cp := *c
+	cp.format = "json"
+	return &cp
+}
+
 type generateRequest struct {
 	Model  string `json:"model"`
 	Prompt string `json:"prompt"`
 	Stream bool   `json:"stream"`
+	Format string `json:"format,omitempty"`
 	// Think disables chain-of-thought output on models that support it
 	// (e.g. Qwen3). Every caller here wants a single short answer or a
 	// JSON object, never a reasoning preamble — harmless to send on a
@@ -47,7 +60,7 @@ type generateResponse struct {
 // Generate sends a single-shot (non-streaming) prompt and returns the
 // model's trimmed text response.
 func (c *Client) Generate(prompt string) (string, error) {
-	reqBody, err := json.Marshal(generateRequest{Model: c.model, Prompt: prompt, Stream: false, Think: false})
+	reqBody, err := json.Marshal(generateRequest{Model: c.model, Prompt: prompt, Stream: false, Format: c.format, Think: false})
 	if err != nil {
 		return "", fmt.Errorf("encoding generate request: %w", err)
 	}

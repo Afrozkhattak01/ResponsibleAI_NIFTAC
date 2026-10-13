@@ -388,3 +388,43 @@ func TestWithInsecureSkipVerifyAcceptsSelfSignedCert(t *testing.T) {
 		t.Fatalf("expected WithInsecureSkipVerify to accept the self-signed cert, got: %v", err)
 	}
 }
+
+func TestStatusErrorClassification(t *testing.T) {
+	codes := map[int]struct{ unauthorized, permanent bool }{
+		http.StatusUnauthorized:        {true, false},
+		http.StatusUnprocessableEntity: {false, true},
+		http.StatusBadRequest:          {false, true},
+		http.StatusTooManyRequests:     {false, false},
+		http.StatusInternalServerError: {false, false},
+	}
+	for code, want := range codes {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+		}))
+		err := New(server.URL, "token").Post("/x", map[string]string{})
+		server.Close()
+
+		if IsUnauthorized(err) != want.unauthorized || IsPermanentRejection(err) != want.permanent {
+			t.Errorf("status %d: unauthorized=%v permanent=%v, want %+v", code, IsUnauthorized(err), IsPermanentRejection(err), want)
+		}
+	}
+}
+
+func TestUnreachableServerIsNotAPermanentRejection(t *testing.T) {
+	err := New("http://127.0.0.1:1", "token").Post("/x", map[string]string{})
+	if err == nil || IsPermanentRejection(err) || IsUnauthorized(err) {
+		t.Fatalf("expected a transient transport error, got %v", err)
+	}
+}
+
+func TestIsConflictRecognizesHTTP409(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer server.Close()
+
+	err := New(server.URL, "").Post("/x", map[string]string{})
+	if !IsConflict(err) || IsUnauthorized(err) {
+		t.Fatalf("expected a conflict error, got %v", err)
+	}
+}

@@ -278,3 +278,18 @@ func TestCaptureFailsOpenWhenStage2GeneratorErrors(t *testing.T) {
 		t.Errorf("expected OnFlagged not to be called when Stage 2 errors, got %+v", *flagged)
 	}
 }
+
+func TestCaptureSkipsInspectionWhenMonitoringDisabledForEngine(t *testing.T) {
+	entries := []gazetteer.Entry{{ListType: "personnel", Value: "Jane Doe"}}
+	h, flagged := newTestHandler(nil, map[string]bool{"ChatGPT": true}, entries, fakeGenerator{})
+	h.Enabled = func(engine string) bool { return engine != "browser" }
+
+	rec := post(t, h, map[string]string{"engine": "browser", "ai_tool": "ChatGPT", "text": "notes for Jane Doe"})
+
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"flagged":false`)) {
+		t.Fatalf("expected 200 not flagged, got %d %s", rec.Code, rec.Body.String())
+	}
+	if len(*flagged) != 0 {
+		t.Fatalf("expected no flagged event while monitoring is disabled, got %+v", *flagged)
+	}
+}

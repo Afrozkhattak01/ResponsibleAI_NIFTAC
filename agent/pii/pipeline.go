@@ -33,12 +33,10 @@ func Classify(text string, entries []gazetteer.Entry, structuredID *StructuredID
 
 	stage1 := EvaluateStage1(text, entries)
 
+	// Department matches are always borderline (see EvaluateStage1), so a
+	// clear hit is a personnel or project name.
 	if clear := bestOfTier(stage1, TierClear); clear != nil {
-		severity := "High"
-		if clear.ListType == "department" {
-			severity = "Medium" // FR3.4: department matches score Medium, not High
-		}
-		return Result{Flagged: true, Category: clear.ListType, Severity: severity, Snippet: text, Stage: "stage1"}, nil
+		return Result{Flagged: true, Category: clear.ListType, Severity: "High", Snippet: text, Stage: "stage1"}, nil
 	}
 
 	borderline := bestOfTier(stage1, TierBorderline)

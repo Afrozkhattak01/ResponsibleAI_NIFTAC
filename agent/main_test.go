@@ -263,8 +263,38 @@ func TestRunDiscoveryTickClassifiesNewFingerprintAndSyncsInventory(t *testing.T)
 		t.Fatalf("expected 1 inventory item, got %+v", inventoryBody)
 	}
 
-	if !containsPath(*received, "/api/v1/heartbeat") {
-		t.Errorf("expected a heartbeat request, got %v", *received)
+	if !containsPath(*received, "/api/v1/catalog/classify") {
+		t.Errorf("expected a catalog classify request, got %v", *received)
+	}
+}
+
+func TestRunDiscoveryTickReportsInstalledNameWhenModelGuessIsUnrelated(t *testing.T) {
+	var classifyBody map[string]any
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/catalog/classify": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&classifyBody)
+		},
+	})
+	client := transport.New(server.URL, "issued-token")
+	q, err := queue.Open(filepath.Join(t.TempDir(), "outbox.db"))
+	if err != nil {
+		t.Fatalf("opening queue: %v", err)
+	}
+	defer q.Close()
+
+	app := tempApp(t, "Kiro (User)", "pretend kiro binary")
+	enum := fakeEnumerator{apps: []discovery.AppInfo{app}}
+	gen := &fakeGenerator{response: `{"is_ai_product": true, "category": "coding_assistant", "product_name_guess": "AWS CodeComment", "confidence": high}`}
+
+	cache := runDiscoveryTick(client, q, enum, gen, discovery.Cache{})
+
+	for _, entry := range cache {
+		if entry.ProductNameGuess != "Kiro (User)" || entry.Confidence != "high" {
+			t.Errorf("expected the installed name and a parsed confidence, got %+v", entry)
+		}
+	}
+	if classifyBody["product_name_guess"] != "Kiro (User)" {
+		t.Errorf("expected the installed name to be reported, got %+v", classifyBody)
 	}
 }
 
@@ -327,7 +357,7 @@ func TestRunDiscoveryTickQueuesInventorySyncOnServerFailure(t *testing.T) {
 	}
 }
 
-func TestRunDiscoveryTickDrainsQueueBeforeSendingNewPayloads(t *testing.T) {
+func TestDrainQueueSendsQueuedItems(t *testing.T) {
 	server, received := newTestServer(t, nil)
 	client := transport.New(server.URL, "issued-token")
 	q, err := queue.Open(filepath.Join(t.TempDir(), "outbox.db"))
@@ -340,7 +370,7 @@ func TestRunDiscoveryTickDrainsQueueBeforeSendingNewPayloads(t *testing.T) {
 		t.Fatalf("seeding queue: %v", err)
 	}
 
-	runDiscoveryTick(client, q, fakeEnumerator{}, &fakeGenerator{}, discovery.Cache{})
+	drainQueue(client, q)
 
 	if !containsPath(*received, "/api/v1/inventory/sync") {
 		t.Fatalf("expected the drained queue item to be sent, got %v", *received)
@@ -392,8 +422,8 @@ func TestSendPiiEventPostsToEventsEndpoint(t *testing.T) {
 	if gotBody["detection_stage"] != "stage1" || gotBody["fingerprint"] != "abc123" {
 		t.Errorf("unexpected event body: %+v", gotBody)
 	}
-	if _, present := gotBody["ai_tool"]; present {
-		t.Errorf("expected ai_tool not to be sent over the wire (not part of the backend schema), got %+v", gotBody)
+	if gotBody["ai_tool"] != "Ollama" {
+		t.Errorf("expected the tool name to be sent so the dashboard can show it, got %+v", gotBody)
 	}
 
 	items, _ := q.Pending()
@@ -458,5 +488,187 @@ func TestToWireSeverityMapsInternalVocabulary(t *testing.T) {
 		if got := toWireSeverity(in); got != want {
 			t.Errorf("toWireSeverity(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestDrainQueueDropsPermanentlyRejectedItemAndContinues(t *testing.T) {
+	server, received := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/events/pii": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		},
+	})
+	client := transport.New(server.URL, "issued-token")
+	q, err := queue.Open(filepath.Join(t.TempDir(), "outbox.db"))
+	if err != nil {
+		t.Fatalf("opening queue: %v", err)
+	}
+	defer q.Close()
+
+	_, _ = q.Enqueue("/api/v1/events/pii", []byte(`{"bad":"payload"}`))
+	_, _ = q.Enqueue("/api/v1/inventory/sync", []byte(`{"items":[]}`))
+
+	drainQueue(client, q)
+
+	if !containsPath(*received, "/api/v1/inventory/sync") {
+		t.Fatalf("expected the item behind the rejected one to be sent, got %v", *received)
+	}
+	if items, _ := q.Pending(); len(items) != 0 {
+		t.Errorf("expected the queue to be empty, got %d item(s)", len(items))
+	}
+}
+
+func TestDrainQueueKeepsItemsWhenServerIsDown(t *testing.T) {
+	server, received := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/events/pii": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		},
+	})
+	client := transport.New(server.URL, "issued-token")
+	q, err := queue.Open(filepath.Join(t.TempDir(), "outbox.db"))
+	if err != nil {
+		t.Fatalf("opening queue: %v", err)
+	}
+	defer q.Close()
+
+	_, _ = q.Enqueue("/api/v1/events/pii", []byte(`{}`))
+	_, _ = q.Enqueue("/api/v1/inventory/sync", []byte(`{"items":[]}`))
+
+	drainQueue(client, q)
+
+	if containsPath(*received, "/api/v1/inventory/sync") {
+		t.Errorf("expected draining to stop at the first transient failure, got %v", *received)
+	}
+	if items, _ := q.Pending(); len(items) != 2 {
+		t.Errorf("expected both items kept for retry, got %d", len(items))
+	}
+}
+
+func TestReenrollReplacesRejectedTokenAndPersistsIt(t *testing.T) {
+	var registerBody map[string]string
+	var heartbeatAuth string
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/agent/register": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&registerBody)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"endpoint_id": "22222222-2222-2222-2222-222222222222", "agent_token": "fresh-token",
+				"signing_public_key": "new-key",
+			})
+		},
+		"/api/v1/heartbeat": func(w http.ResponseWriter, r *http.Request) {
+			heartbeatAuth = r.Header.Get("Authorization")
+		},
+	})
+	t.Setenv("AGENT_ENROLLMENT_KEY", "")
+	t.Setenv("AGENT_PC_NAME", "PC-NEW")
+
+	path := filepath.Join(t.TempDir(), "agent.json")
+	cfg := &config.Config{
+		ServerURL: server.URL, EnrollmentKey: "dev-key", PCName: "PC-OLD", OS: "windows",
+		AgentToken: "dead-token", EndpointID: "old-id", SigningPublicKey: "old-key",
+	}
+	client := transport.New(server.URL, cfg.AgentToken)
+
+	reenroll(client, cfg, path)
+
+	if registerBody["enrollment_key"] != "dev-key" || registerBody["pc_name"] != "PC-NEW" {
+		t.Errorf("unexpected register body: %+v", registerBody)
+	}
+	if cfg.AgentToken != "fresh-token" || cfg.EndpointID != "22222222-2222-2222-2222-222222222222" || cfg.SigningPublicKey != "new-key" {
+		t.Errorf("expected the config to carry the new enrollment, got %+v", cfg)
+	}
+	persisted, err := config.Load(path)
+	if err != nil || persisted.AgentToken != "fresh-token" {
+		t.Fatalf("expected the new token persisted, got %+v (%v)", persisted, err)
+	}
+
+	_ = postHeartbeat(client)
+	if heartbeatAuth != "Bearer fresh-token" {
+		t.Errorf("expected later requests to use the new token, got %q", heartbeatAuth)
+	}
+}
+
+func TestPostHeartbeatReportsUnauthorized(t *testing.T) {
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/heartbeat": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		},
+	})
+	client := transport.New(server.URL, "dead-token")
+
+	if err := postHeartbeat(client); !transport.IsUnauthorized(err) {
+		t.Fatalf("expected an unauthorized error, got %v", err)
+	}
+}
+
+func TestSyncMonitoringConfigAppliesServerToggles(t *testing.T) {
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/agent/config": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"web_extension_enabled": false, "desktop_discovery_enabled": true,
+				"desktop_pii_monitoring_enabled": true, "source": "department-default",
+			})
+		},
+	})
+	state := newLiveState()
+
+	syncMonitoringConfig(transport.New(server.URL, "token"), state)
+
+	if state.CaptureEnabled("browser") {
+		t.Error("expected browser capture switched off by the server config")
+	}
+	if !state.DiscoveryEnabled() {
+		t.Error("expected discovery to stay on")
+	}
+}
+
+func TestSyncMonitoringConfigKeepsCurrentSettingsOnFailure(t *testing.T) {
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/agent/config": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		},
+	})
+	state := newLiveState()
+
+	syncMonitoringConfig(transport.New(server.URL, "token"), state)
+
+	if !state.CaptureEnabled("browser") {
+		t.Error("expected monitoring to stay on when the config pull fails")
+	}
+}
+
+func TestReenrollKeepsCurrentTokenWhenServerRefusesAsAlreadyEnrolled(t *testing.T) {
+	server, _ := newTestServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/v1/agent/register": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusConflict)
+		},
+	})
+	t.Setenv("AGENT_ENROLLMENT_KEY", "")
+	t.Setenv("AGENT_PC_NAME", "")
+
+	path := filepath.Join(t.TempDir(), "agent.json")
+	cfg := &config.Config{ServerURL: server.URL, EnrollmentKey: "dev-key", PCName: "PC-1", OS: "windows", AgentToken: "dead-token"}
+
+	reenroll(transport.New(server.URL, cfg.AgentToken), cfg, path)
+
+	if cfg.AgentToken != "dead-token" {
+		t.Errorf("expected the config untouched after a refused re-enrollment, got %+v", cfg)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("expected nothing written after a refused re-enrollment, stat err = %v", err)
+	}
+}
+
+func TestLoadOrEnrollExplainsAlreadyEnrolledRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer server.Close()
+	t.Setenv("AGENT_SERVER_URL", server.URL)
+	t.Setenv("AGENT_ENROLLMENT_KEY", "dev-key")
+	t.Setenv("AGENT_PC_NAME", "PC-ENG-014")
+
+	_, err := loadOrEnroll(filepath.Join(t.TempDir(), "agent.json"))
+	if err == nil || !transport.IsConflict(err) {
+		t.Fatalf("expected an already-enrolled error, got %v", err)
 	}
 }

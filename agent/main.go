@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -84,6 +85,9 @@ func main() {
 	client := transport.New(cfg.ServerURL, cfg.AgentToken, opts...)
 	enumerator := discovery.NewEnumerator()
 	generator := ollama.New(*ollamaURL, *ollamaModel)
+	// Discovery classification answers with a JSON object, so ask Ollama to
+	// enforce JSON; Stage 2 answers with a bare label and keeps plain text.
+	discoveryGenerator := generator.WithJSONFormat()
 	state := newLiveState()
 
 	captureHandler := &captureapi.Handler{
@@ -114,7 +118,8 @@ func main() {
 				AiTool:         e.AiTool,
 			})
 		},
-		Token: cfg.LocalCaptureToken,
+		Token:   cfg.LocalCaptureToken,
+		Enabled: state.CaptureEnabled,
 	}
 
 	cache, err := discovery.LoadCache(classificationCachePath(*configPath))
@@ -129,12 +134,21 @@ func main() {
 		log.Printf("agent started: pc=%s os=%s server=%s interval=%s capture=%s", cfg.PCName, cfg.OS, cfg.ServerURL, *interval, *captureAddr)
 
 		runLoop(ctx, *interval, func() {
-			maybeRotateToken(client, cfg, *configPath, *tokenRotationInterval)
-			cache = runDiscoveryTick(client, q, enumerator, generator, cache)
-			if err := cache.Save(classificationCachePath(*configPath)); err != nil {
-				log.Printf("saving classification cache: %v", err)
+			if err := postHeartbeat(client); transport.IsUnauthorized(err) {
+				reenroll(client, cfg, *configPath)
 			}
-			state.setFromCache(cache)
+			maybeRotateToken(client, cfg, *configPath, *tokenRotationInterval)
+			syncMonitoringConfig(client, state)
+			drainQueue(client, q)
+			if state.DiscoveryEnabled() {
+				cache = runDiscoveryTick(client, q, enumerator, discoveryGenerator, cache)
+				if err := cache.Save(classificationCachePath(*configPath)); err != nil {
+					log.Printf("saving classification cache: %v", err)
+				}
+				state.setFromCache(cache)
+			} else {
+				log.Printf("desktop AI discovery is switched off for this endpoint; skipping scan")
+			}
 			syncGazetteer(client, gazetteerCachePath(*configPath), cfg.SigningPublicKey, state)
 		})
 	}
@@ -184,6 +198,17 @@ func startCaptureServer(ctx context.Context, addr string, h http.Handler) {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("capture API server failed: %v", err)
 	}
+}
+
+// syncMonitoringConfig pulls the Configuration page toggles that apply to
+// this endpoint. On failure the last known config stays in force.
+func syncMonitoringConfig(client *transport.Client, state *liveState) {
+	var m MonitoringConfig
+	if err := client.Get("/api/v1/agent/config", &m); err != nil {
+		log.Printf("fetching monitoring config, keeping current settings: %v", err)
+		return
+	}
+	state.setMonitoring(m)
 }
 
 func syncGazetteer(client *transport.Client, cachePath, signingPublicKey string, state *liveState) {
@@ -257,6 +282,10 @@ func loadOrEnroll(path string, opts ...transport.Option) (*config.Config, error)
 
 	client := transport.New(cfg.ServerURL, "", opts...)
 	result, err := client.Register(cfg.EnrollmentKey, cfg.PCName, cfg.OS, cfg.DepartmentID, currentUsername())
+	if transport.IsConflict(err) {
+		return nil, fmt.Errorf("%s is already enrolled on the server; an admin must reset its enrollment "+
+			"on the dashboard's endpoint page, then restart the agent: %w", cfg.PCName, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +299,59 @@ func loadOrEnroll(path string, opts ...transport.Option) (*config.Config, error)
 	}
 	log.Printf("enrolled as endpoint %s", cfg.EndpointID)
 	return cfg, nil
+}
+
+// reenroll registers this endpoint again after the server rejected its
+// bearer token with a 401 — the server no longer knows it (database reset,
+// endpoint deleted, or an agent.json copied from another machine). Without
+// this the agent would keep sending a dead token on every tick and never
+// report again. AGENT_ENROLLMENT_KEY and AGENT_PC_NAME, when set, take
+// precedence over the saved values so a changed key or a copied config can
+// be corrected from the environment.
+//
+// Re-enrolling pins whatever signing key the server returns, the same
+// trust-on-first-use step as the original enrollment.
+func reenroll(client *transport.Client, cfg *config.Config, path string) {
+	enrollmentKey := envOr("AGENT_ENROLLMENT_KEY", cfg.EnrollmentKey)
+	if enrollmentKey == "" {
+		log.Printf("server rejected the agent token and no enrollment key is available to re-enroll")
+		return
+	}
+	pcName := envOr("AGENT_PC_NAME", cfg.PCName)
+
+	log.Printf("server rejected the agent token (401); re-enrolling as %s", pcName)
+	result, err := client.Register(enrollmentKey, pcName, cfg.OS, cfg.DepartmentID, currentUsername())
+	if transport.IsConflict(err) {
+		log.Printf("re-enrolling refused: %s is already enrolled on the server. An admin must click "+
+			"\"Reset enrollment\" on this PC's endpoint page; the agent retries every tick", pcName)
+		return
+	}
+	if err != nil {
+		log.Printf("re-enrolling: %v", err)
+		return
+	}
+	if cfg.SigningPublicKey != "" && cfg.SigningPublicKey != result.SigningPublicKey {
+		log.Printf("WARNING: the server's gazetteer signing key changed; pinning the new key")
+	}
+
+	cfg.EnrollmentKey = enrollmentKey
+	cfg.PCName = pcName
+	cfg.AgentToken = result.AgentToken
+	cfg.EndpointID = result.EndpointID
+	cfg.SigningPublicKey = result.SigningPublicKey
+	cfg.TokenRotatedAt = time.Now()
+	client.SetToken(result.AgentToken)
+	if err := cfg.Save(path); err != nil {
+		log.Printf("saving re-enrolled config: %v", err)
+	}
+	log.Printf("re-enrolled as endpoint %s", cfg.EndpointID)
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 // maybeRotateToken requests a fresh bearer token once the configured
@@ -305,9 +387,8 @@ func currentUsername() string {
 	return u.Username
 }
 
-// runDiscoveryTick drains any previously queued (undelivered) payloads,
-// sends a heartbeat, then gathers evidence for installed apps and
-// classifies any fingerprint this endpoint hasn't seen before — the
+// runDiscoveryTick gathers evidence for installed apps and classifies any
+// fingerprint this endpoint hasn't seen before — the
 // list-free replacement for matching installed-app names against a fixed
 // signature list (SRS §2.2b "genius discovery"). Every already-classified
 // fingerprint (from a prior tick or this one) is included in the inventory
@@ -316,9 +397,6 @@ func currentUsername() string {
 func runDiscoveryTick(
 	client *transport.Client, q *queue.Queue, enumerator discovery.Enumerator, gen discovery.Generator, cache discovery.Cache,
 ) discovery.Cache {
-	drainQueue(client, q)
-	postHeartbeat(client)
-
 	apps, err := enumerator.InstalledApps()
 	if err != nil {
 		log.Printf("enumerating installed apps: %v", err)
@@ -334,6 +412,7 @@ func runDiscoveryTick(
 				log.Printf("classifying %q: %v", ev.Name, err)
 				continue // not cached — retried on the next tick
 			}
+			classification.ProductNameGuess = discovery.ProductName(ev, classification)
 			cache[ev.Fingerprint] = discovery.CacheEntry{
 				IsAIProduct:      classification.IsAIProduct,
 				Category:         classification.Category,
@@ -354,11 +433,14 @@ func runDiscoveryTick(
 // postHeartbeat is best-effort and not queued: a missed heartbeat is
 // harmless staleness that the next tick naturally supersedes, unlike a
 // discovery/classification/PII payload, which represents state that must
-// not be silently dropped.
-func postHeartbeat(client *transport.Client) {
-	if err := client.Post("/api/v1/heartbeat", map[string]string{"agent_version": agentVersion}); err != nil {
+// not be silently dropped. The error is returned so the caller can spot a
+// 401 and re-enroll.
+func postHeartbeat(client *transport.Client) error {
+	err := client.Post("/api/v1/heartbeat", map[string]string{"agent_version": agentVersion})
+	if err != nil {
 		log.Printf("sending heartbeat: %v", err)
 	}
+	return err
 }
 
 // postCatalogClassify persists this endpoint's classification verdict for
@@ -414,9 +496,9 @@ func postInventorySync(client *transport.Client, q *queue.Queue, items []map[str
 }
 
 // PiiEventPayload mirrors the backend's PiiEventRequest schema
-// (backend/models.py). AiTool is not part of that schema — the backend
-// resolves the triggering product from Fingerprint instead — it's kept
-// here with json:"-" purely for this package's own log lines.
+// (backend/models.py). AiTool is the tool name the capture source reported
+// (e.g. "ChatGPT"); browser events have no Fingerprint, so it is the only
+// way the dashboard can show which tool the text was typed into.
 type PiiEventPayload struct {
 	Source         string `json:"source"`
 	Fingerprint    string `json:"fingerprint,omitempty"`
@@ -424,7 +506,7 @@ type PiiEventPayload struct {
 	FlaggedSnippet string `json:"flagged_snippet"`
 	Severity       string `json:"severity"`
 	DetectionStage string `json:"detection_stage"`
-	AiTool         string `json:"-"`
+	AiTool         string `json:"ai_tool,omitempty"`
 }
 
 // sendPiiEvent sends one flagged event, queuing it for retry (via the same
@@ -453,7 +535,10 @@ func classificationCachePath(configPath string) string {
 
 // drainQueue retries previously queued payloads in FIFO order, stopping at
 // the first failure so a still-down server doesn't get hammered and item
-// order is preserved for the next attempt.
+// order is preserved for the next attempt. An item the server rejects as
+// invalid (a 4xx other than 401/408/429) will never succeed, so it is
+// dropped and logged instead; otherwise it would block every item behind it
+// forever.
 func drainQueue(client *transport.Client, q *queue.Queue) {
 	items, err := q.Pending()
 	if err != nil {
@@ -463,8 +548,11 @@ func drainQueue(client *transport.Client, q *queue.Queue) {
 
 	for _, item := range items {
 		if err := client.PostRaw(item.Path, item.Payload); err != nil {
-			log.Printf("retrying queued item %d failed, will retry next tick: %v", item.ID, err)
-			return
+			if !transport.IsPermanentRejection(err) {
+				log.Printf("retrying queued item %d failed, will retry next tick: %v", item.ID, err)
+				return
+			}
+			log.Printf("dropping queued item %d for %s, the server rejected it: %v", item.ID, item.Path, err)
 		}
 		if err := q.Delete(item.ID); err != nil {
 			log.Printf("deleting sent queue item %d: %v", item.ID, err)

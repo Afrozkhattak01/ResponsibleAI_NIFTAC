@@ -97,3 +97,29 @@ func TestClassifyReturnsErrorForMalformedJSON(t *testing.T) {
 		t.Fatal("expected an error for malformed JSON, got nil")
 	}
 }
+
+func TestClassifyAcceptsUnquotedConfidence(t *testing.T) {
+	gen := &fakeGenerator{response: `{"is_ai_product": false, "category": "", "product_name_guess": "Git", "confidence": high}`}
+
+	c, err := Classify(Evidence{Name: "Git"}, gen)
+	if err != nil {
+		t.Fatalf("Classify failed: %v", err)
+	}
+	if c.Confidence != "high" || c.IsAIProduct {
+		t.Errorf("unexpected classification: %+v", c)
+	}
+}
+
+func TestProductNameKeepsGuessOnlyWhenPartOfInstalledName(t *testing.T) {
+	cases := []struct{ installed, guess, want string }{
+		{"Ollama version 0.40.0", "Ollama", "Ollama"},
+		{"Kiro (User)", "AWS CodeComment", "Kiro (User)"},
+		{"Cursor", "", "Cursor"},
+	}
+	for _, tc := range cases {
+		got := ProductName(Evidence{Name: tc.installed}, Classification{ProductNameGuess: tc.guess})
+		if got != tc.want {
+			t.Errorf("ProductName(%q, %q) = %q, want %q", tc.installed, tc.guess, got, tc.want)
+		}
+	}
+}

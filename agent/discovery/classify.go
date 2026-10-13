@@ -28,6 +28,11 @@ var allowedConfidence = map[string]bool{"high": true, "medium": true, "low": tru
 
 var jsonObject = regexp.MustCompile(`(?s)\{.*\}`)
 
+// bareConfidence matches a confidence label the model left unquoted
+// (`"confidence": high`), which small local models do often enough that
+// rejecting it would leave those apps unclassified on every tick.
+var bareConfidence = regexp.MustCompile(`("confidence"\s*:\s*)(high|medium|low)\b`)
+
 // Classify asks the local model whether the evidence describes an AI
 // product (an LLM chat client, AI coding assistant, AI image/video
 // generator, etc.). On any failure to call or parse the model's response,
@@ -68,6 +73,8 @@ func parseClassification(raw string) (Classification, error) {
 		return Classification{}, fmt.Errorf("discovery classification: model returned no JSON object: %.200s", raw)
 	}
 
+	match = bareConfidence.ReplaceAllString(match, `$1"$2"`)
+
 	var parsed struct {
 		IsAIProduct      bool   `json:"is_ai_product"`
 		Category         string `json:"category"`
@@ -89,4 +96,20 @@ func parseClassification(raw string) (Classification, error) {
 		ProductNameGuess: strings.TrimSpace(parsed.ProductNameGuess),
 		Confidence:       confidence,
 	}, nil
+}
+
+// ProductName picks the name to report for a classified app. The model's
+// guess is only trusted when it is part of the installer's own display name
+// (e.g. "Ollama" for "Ollama version 0.40.0"); otherwise the guess may be
+// invented (a model once named Kiro "AWS CodeComment"), so the real
+// installed name is reported instead.
+func ProductName(ev Evidence, c Classification) string {
+	guess := strings.TrimSpace(c.ProductNameGuess)
+	if guess != "" && strings.Contains(strings.ToLower(ev.Name), strings.ToLower(guess)) {
+		return guess
+	}
+	if ev.Name != "" {
+		return ev.Name
+	}
+	return guess
 }

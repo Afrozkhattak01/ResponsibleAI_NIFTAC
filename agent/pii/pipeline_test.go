@@ -37,16 +37,29 @@ func TestClassifyFlagsClearProjectMatchWithHighSeverity(t *testing.T) {
 	}
 }
 
-func TestClassifyFlagsClearDepartmentMatchWithMediumSeverity(t *testing.T) {
+func TestClassifyFlagsStage2ConfirmedDepartmentMatchWithMediumSeverity(t *testing.T) {
 	entries := []gazetteer.Entry{{ListType: "department", Value: "Engineering"}}
-	gen := &fakeGenerator{response: "should not be called"}
+	gen := &fakeGenerator{response: "Engineering"}
 
 	result, err := Classify("the Engineering team owns this", entries, nil, gen)
 	if err != nil {
 		t.Fatalf("Classify failed: %v", err)
 	}
-	if !result.Flagged || result.Category != "department" || result.Severity != "Medium" {
+	if !result.Flagged || result.Category != "department" || result.Severity != "Medium" || result.Stage != "stage2" {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+}
+
+func TestClassifyDiscardsDepartmentWordUsedInOrdinarySense(t *testing.T) {
+	entries := []gazetteer.Entry{{ListType: "department", Value: "Research"}}
+	gen := &fakeGenerator{response: "none"}
+
+	result, err := Classify("Research says cheap flights to Dubai are best on Tuesdays", entries, nil, gen)
+	if err != nil {
+		t.Fatalf("Classify failed: %v", err)
+	}
+	if result.Flagged {
+		t.Fatalf("expected an ordinary use of a department name not to be flagged, got %+v", result)
 	}
 }
 

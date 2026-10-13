@@ -51,6 +51,11 @@ type Handler struct {
 	// OnFlagged is invoked once for each flagged event (wired to
 	// sendPiiEvent in main.go).
 	OnFlagged func(FlaggedEvent)
+	// Enabled reports whether monitoring is currently switched on for an
+	// engine ("browser" or "local_ai"), per the admin's Configuration page
+	// toggles. When it reports false the text is not inspected at all and
+	// the caller gets {"flagged": false}. A nil Enabled means always on.
+	Enabled func(engine string) bool
 	// Token authenticates callers of this localhost API (Security Gate
 	// Checklist: an open localhost port could otherwise be called by any
 	// other local process on the machine). Callers send it as a Bearer
@@ -95,6 +100,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if !allowed[req.AiTool] {
 		http.Error(w, "ai_tool is not a recognized AI tool for this engine", http.StatusForbidden)
+		return
+	}
+
+	if h.Enabled != nil && !h.Enabled(req.Engine) {
+		writeFlagged(w, false)
 		return
 	}
 

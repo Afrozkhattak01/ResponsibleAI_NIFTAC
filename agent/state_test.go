@@ -91,3 +91,25 @@ func TestLiveStateSetGazetteerIsReadableViaEntries(t *testing.T) {
 		t.Errorf("unexpected entries: %+v", entries)
 	}
 }
+
+func TestLiveStateMonitoringDefaultsToEnabled(t *testing.T) {
+	s := newLiveState()
+	if !s.CaptureEnabled("browser") || !s.CaptureEnabled("local_ai") || !s.DiscoveryEnabled() {
+		t.Fatal("expected all monitoring enabled before the first config pull")
+	}
+}
+
+func TestLiveStateSetMonitoringGatesEachEngine(t *testing.T) {
+	s := newLiveState()
+	s.setMonitoring(MonitoringConfig{WebExtensionEnabled: false, DesktopDiscoveryEnabled: false, DesktopPiiMonitoringEnabled: true})
+
+	if s.CaptureEnabled("browser") {
+		t.Error("expected browser capture disabled")
+	}
+	if !s.CaptureEnabled("local_ai") {
+		t.Error("expected local_ai capture enabled")
+	}
+	if s.DiscoveryEnabled() {
+		t.Error("expected discovery disabled")
+	}
+}

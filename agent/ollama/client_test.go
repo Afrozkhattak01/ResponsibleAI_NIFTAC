@@ -80,3 +80,28 @@ func TestGenerateReturnsErrorWhenOllamaUnreachable(t *testing.T) {
 		t.Fatal("expected an error when Ollama is unreachable, got nil")
 	}
 }
+
+func TestWithJSONFormatRequestsJSONOutput(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]string{"response": "{}"})
+	}))
+	defer server.Close()
+
+	base := New(server.URL, "llama3.2:3b")
+	if _, err := base.WithJSONFormat().Generate("p"); err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	if body["format"] != "json" {
+		t.Errorf("expected format=json, got %+v", body)
+	}
+
+	if _, err := base.Generate("p"); err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	if _, present := body["format"]; present {
+		t.Errorf("expected the original client to stay plain-text, got %+v", body)
+	}
+}

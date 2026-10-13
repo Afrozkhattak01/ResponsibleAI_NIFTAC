@@ -57,8 +57,8 @@ func TestEvaluateDepartmentRequiresExactSubstring(t *testing.T) {
 	entries := []gazetteer.Entry{{ListType: "department", Value: "Engineering"}}
 
 	exact := EvaluateStage1("the Engineering team owns this", entries)
-	if len(exact) != 1 || exact[0].Tier != TierClear {
-		t.Fatalf("expected an exact department match, got %+v", exact)
+	if len(exact) != 1 || exact[0].Tier != TierBorderline {
+		t.Fatalf("expected an exact department match escalated as borderline, got %+v", exact)
 	}
 
 	typoed := EvaluateStage1("the Enginering team owns this", entries)
@@ -92,5 +92,47 @@ func TestEvaluateReturnsBestMatchPerEntryNotDuplicates(t *testing.T) {
 
 	if len(matches) != 1 {
 		t.Fatalf("expected exactly 1 match (deduped per entry), got %d: %+v", len(matches), matches)
+	}
+}
+
+func TestEvaluateDepartmentMatchesWholeWordsOnly(t *testing.T) {
+	entries := []gazetteer.Entry{{ListType: "department", Value: "Finance"}}
+
+	if got := EvaluateStage1("we refinanced the loan", entries); len(got) != 0 {
+		t.Fatalf("expected no match inside another word, got %+v", got)
+	}
+	if got := EvaluateStage1("ask Finance, please", entries); len(got) != 1 {
+		t.Fatalf("expected a whole-word match despite punctuation, got %+v", got)
+	}
+}
+
+func TestEvaluateIgnoresPunctuationAroundWords(t *testing.T) {
+	entries := []gazetteer.Entry{
+		{ListType: "project", Value: "Raven"},
+		{ListType: "personnel", Value: "Zainab Ahmed"},
+	}
+
+	matches := EvaluateStage1("What is the deadline for Raven? Ask Zainab Ahmed.", entries)
+	if len(matches) != 2 {
+		t.Fatalf("expected both entries to match, got %+v", matches)
+	}
+	for _, m := range matches {
+		if m.Tier != TierClear || m.Similarity != 1.0 {
+			t.Errorf("expected an exact clear match for %q, got %+v", m.Value, m)
+		}
+	}
+}
+
+func TestEvaluateDepartmentMatchIsCaseSensitive(t *testing.T) {
+	entries := []gazetteer.Entry{
+		{ListType: "department", Value: "Research"},
+		{ListType: "department", Value: "IT"},
+	}
+
+	if got := EvaluateStage1("can you research cheap flights, is it done", entries); len(got) != 0 {
+		t.Fatalf("expected everyday words not to match department names, got %+v", got)
+	}
+	if got := EvaluateStage1("ask the Research team and IT", entries); len(got) != 2 {
+		t.Fatalf("expected both department names to match, got %+v", got)
 	}
 }

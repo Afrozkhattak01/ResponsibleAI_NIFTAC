@@ -7,12 +7,58 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"sync"
 	"time"
 )
+
+// StatusError is returned when the server answered with a non-2xx status,
+// as opposed to a transport failure (unreachable, timeout) where no status
+// exists. Callers use it to tell a rejection that retrying won't fix apart
+// from an outage that it will.
+type StatusError struct {
+	Path       string
+	StatusCode int
+	Body       []byte
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("request to %s failed with status %d: %s", e.Path, e.StatusCode, e.Body)
+}
+
+// IsUnauthorized reports whether err is the server rejecting this agent's
+// bearer token (HTTP 401) — the endpoint is unknown to the server, e.g.
+// after a database reset or a config copied from another machine.
+func IsUnauthorized(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.StatusCode == http.StatusUnauthorized
+}
+
+// IsConflict reports whether err is the server refusing to enroll a PC name
+// that is already enrolled (HTTP 409) until an admin resets it.
+func IsConflict(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.StatusCode == http.StatusConflict
+}
+
+// IsPermanentRejection reports whether err is a 4xx rejection that resending
+// the same request byte-for-byte will never fix (a malformed or invalid
+// payload). 401 (fixed by re-enrolling), 408 and 429 (transient) are not
+// permanent; neither is any 5xx or transport failure.
+func IsPermanentRejection(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.StatusCode {
+	case http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return se.StatusCode >= 400 && se.StatusCode < 500
+}
 
 type Client struct {
 	baseURL    string
@@ -221,7 +267,7 @@ func (c *Client) doRequest(method, path string, body []byte) ([]byte, http.Heade
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("request to %s failed with status %d: %s", path, resp.StatusCode, respBody)
+		return nil, nil, &StatusError{Path: path, StatusCode: resp.StatusCode, Body: respBody}
 	}
 	return respBody, resp.Header, nil
 }
