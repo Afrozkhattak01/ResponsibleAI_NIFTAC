@@ -1662,3 +1662,26 @@ body {
   color: var(--g600);
   text-decoration: underline;
 }
+
+/* Attention states: an endpoint whose extension or local LLM isn't working. */
+.chip-warn {
+  color: var(--signal);
+  background: transparent;
+  border-color: var(--signal);
+}
+
+.notice-warn {
+  margin-top: 18px;
+  padding: 12px 16px;
+  border-left: 3px solid var(--signal);
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.chip-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

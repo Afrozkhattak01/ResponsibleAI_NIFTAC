@@ -5,6 +5,7 @@ import {
   addStructuredIdPattern,
   createAdmin,
   createDepartment,
+  updateDepartment,
   deleteStructuredIdPattern,
   getAdmins,
   getConfigAuditLog,
@@ -404,6 +405,76 @@ function PatternsSection({ departmentId }) {
 
 /* ------------------------------------------------------------- departments */
 
+// AlertWebhookCell sets or removes a department's own alert webhook. The
+// API never returns the URL (it is a credential), only whether one is set.
+function AlertWebhookCell({ department, onChanged }) {
+  const [editing, setEditing] = useState(false);
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function save(value) {
+    setBusy(true);
+    setError(null);
+    try {
+      await updateDepartment(department.id, { alert_webhook_url: value });
+      setEditing(false);
+      setUrl("");
+      onChanged();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (editing) {
+    return (
+      <form
+        className="form-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save(url);
+        }}
+      >
+        <span className="grow">
+          <input
+            id={`webhook-${department.id}`}
+            className="underline-input"
+            type="url"
+            placeholder="https://hooks.slack.com/…"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            required
+          />
+        </span>
+        <button type="submit" className="btn-sm btn-solid" disabled={busy}>
+          Save
+        </button>
+        <button type="button" className="btn-sm btn-outline" onClick={() => setEditing(false)} disabled={busy}>
+          Cancel
+        </button>
+        {error && <span className="error-msg">{error}</span>}
+      </form>
+    );
+  }
+
+  return (
+    <span className="chip-row">
+      <span className="muted">{department.alert_webhook_configured ? "Alert webhook set" : "No alert webhook"}</span>
+      <button type="button" className="btn-sm btn-outline" onClick={() => setEditing(true)}>
+        {department.alert_webhook_configured ? "Replace" : "Add webhook"}
+      </button>
+      {department.alert_webhook_configured && (
+        <button type="button" className="btn-sm btn-outline" onClick={() => save("")} disabled={busy}>
+          Remove
+        </button>
+      )}
+      {error && <span className="error-msg">{error}</span>}
+    </span>
+  );
+}
+
 function DepartmentsSection({ departments, onChanged }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -427,7 +498,7 @@ function DepartmentsSection({ departments, onChanged }) {
       <SectionHeading
         ordinal="04"
         title="Departments"
-        desc="Descriptions feed Stage 2 context, so keep them specific about the work the team does."
+        desc="Descriptions feed Stage 2 context, so keep them specific about the work the team does. A department's alert webhook receives its findings as they happen, in addition to the organisation-wide channel."
       />
       {error && <p className="error-msg" style={{ marginTop: 18 }}>{error}</p>}
 
@@ -459,7 +530,7 @@ function DepartmentsSection({ departments, onChanged }) {
           <tr>
             <th>Name</th>
             <th>Description</th>
-            <th>Actions</th>
+            <th>Alerts</th>
           </tr>
         </thead>
         <tbody>
@@ -467,7 +538,9 @@ function DepartmentsSection({ departments, onChanged }) {
             <tr key={d.id}>
               <td>{d.name}</td>
               <td className="muted">{d.description || "—"}</td>
-              <td />
+              <td>
+                <AlertWebhookCell department={d} onChanged={onChanged} />
+              </td>
             </tr>
           ))}
         </tbody>

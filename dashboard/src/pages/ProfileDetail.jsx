@@ -11,6 +11,19 @@ import {
 
 const OS_LABEL = { windows: "Windows", macos: "macOS", ubuntu: "Ubuntu" };
 
+// Browser coverage states reported by the agent from extension check-ins.
+const COVERAGE = {
+  active: { label: "Working", note: "Checking in with a valid capture token" },
+  no_token: { label: "No capture token", note: "Installed, but can't send prompts to the agent: deploy the token policy" },
+  token_rejected: { label: "Token rejected", note: "Its token doesn't match this PC's agent: re-run the token sync" },
+  not_seen: { label: "Not seen", note: "Browser installed, but the extension hasn't checked in: missing or disabled" },
+  full: { label: "Full", note: "" },
+  partial_fallback: { label: "Partial", note: "" },
+  unclassified: { label: "Unclassified", note: "" },
+};
+
+const LLM_LABEL = { ok: "OK", unreachable: "Unreachable", model_missing: "Model not pulled" };
+
 function formatDate(iso) {
   return new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
@@ -146,6 +159,7 @@ export default function ProfileDetail() {
   // array every render and silently defeats every useMemo below it.
   const events = useMemo(() => profile?.pii_events ?? [], [profile]);
   const tools = useMemo(() => profile?.discovered_tools ?? [], [profile]);
+  const coverage = useMemo(() => profile?.browser_coverage ?? [], [profile]);
 
   const counts = useMemo(
     () => ({
@@ -238,7 +252,20 @@ export default function ProfileDetail() {
                 {profile.last_heartbeat ? formatDateTime(profile.last_heartbeat) : "never"}
               </span>
             </span>
+            <span className="meta-dot">·</span>
+            <span>
+              Local LLM <span className="mono">{LLM_LABEL[profile.llm_status] ?? "not reported"}</span>
+            </span>
           </p>
+          {profile.llm_status && profile.llm_status !== "ok" && (
+            <p className="notice-warn">
+              This PC's local LLM is {LLM_LABEL[profile.llm_status].toLowerCase()}
+              {profile.llm_error ? ` (${profile.llm_error})` : ""}. Typos in names and topic-only leaks need it, so
+              they go undetected here until it's fixed.
+              {profile.stage2_failures_total > 0 &&
+                ` ${profile.stage2_failures_total} prompt${profile.stage2_failures_total === 1 ? " was" : "s were"} not fully checked.`}
+            </p>
+          )}
         </div>
 
         <div className="figures">
@@ -325,6 +352,64 @@ export default function ProfileDetail() {
           {error}
         </p>
       )}
+
+      <section className="section">
+        <div className="section-head">
+          <h2 className="section-title">Browser coverage</h2>
+        </div>
+
+        <div className="board">
+          {coverage.length === 0 ? (
+            <p className="state-msg">No browser reports yet. The agent sends them on each scan.</p>
+          ) : (
+            <>
+              <div className="board-scroll">
+                <table className="data-grid">
+                  <thead>
+                    <tr>
+                      <th>Browser</th>
+                      <th>Extension</th>
+                      <th>Version</th>
+                      <th>Private windows</th>
+                      <th>Last check-in</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {coverage.map((c) => {
+                      const state = COVERAGE[c.coverage_state] ?? { label: c.coverage_state, note: "" };
+                      return (
+                        <tr key={c.browser_name}>
+                          <td>{c.browser_name}</td>
+                          <td>
+                            <span className={`chip${c.coverage_state === "active" ? "" : " chip-warn"}`} title={state.note}>
+                              {state.label}
+                            </span>
+                          </td>
+                          <td>{c.extension_version ? <span className="mono">{c.extension_version}</span> : <span className="muted">—</span>}</td>
+                          <td>{c.private_mode_gap ? "Not monitored" : <span className="muted">Monitored or unknown</span>}</td>
+                          <td>
+                            {c.last_seen ? (
+                              <span className="stamp">{formatDateTime(c.last_seen)}</span>
+                            ) : (
+                              <span className="muted">Never</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="board-foot">
+                <span>
+                  {coverage.filter((c) => c.coverage_state !== "active").length} of {coverage.length} need attention
+                </span>
+                <span>The extension checks in every 15 min</span>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
 
       <section className="section">
         <div className="section-head">

@@ -193,7 +193,19 @@ export default function Profiles() {
                           )}
                         </td>
                         <td>
-                          <span className="chip">{live ? "Reporting" : "Awaiting"}</span>
+                          <span className="chip-row">
+                            <span className="chip">{live ? "Reporting" : "Awaiting"}</span>
+                            {row.coverage_issues > 0 && (
+                              <span className="chip chip-warn" title="A browser's extension isn't checking in with a working token">
+                                Extension ×{row.coverage_issues}
+                              </span>
+                            )}
+                            {row.llm_status && row.llm_status !== "ok" && (
+                              <span className="chip chip-warn" title={row.llm_error || "Local LLM not working"}>
+                                {row.llm_status === "model_missing" ? "Model missing" : "LLM down"}
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="col-actions">
                           <button
