@@ -307,7 +307,7 @@ export default function PiiBoard() {
               <span>
                 Showing {rows.length} of {events.length}
               </span>
-              <span>Snippets stored redacted</span>
+              <span>Full snippets kept 90 days</span>
             </div>
           </>
         )}

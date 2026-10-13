@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { assignEndpointDepartment, explainPiiEvent, getDepartments, getEndpointDetail, isSuperAdmin } from "../lib/api";
+import {
+  assignEndpointDepartment,
+  explainPiiEvent,
+  getDepartments,
+  getEndpointDetail,
+  isSuperAdmin,
+  resetEndpointEnrollment,
+} from "../lib/api";
 
 const OS_LABEL = { windows: "Windows", macos: "macOS", ubuntu: "Ubuntu" };
 
@@ -116,6 +123,8 @@ export default function ProfileDetail() {
   const [loading, setLoading] = useState(true);
   const [pendingDept, setPendingDept] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [severityFilter, setSeverityFilter] = useState("all");
 
   function refresh() {
@@ -170,6 +179,20 @@ export default function ProfileDetail() {
       setError(err.message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleResetEnrollment() {
+    setResetting(true);
+    setError(null);
+    try {
+      await resetEndpointEnrollment(id);
+      setConfirmingReset(false);
+      refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -265,9 +288,27 @@ export default function ProfileDetail() {
         </div>
 
         <div className="btn-row">
-          <button className="btn-sm btn-outline" disabled title="No server endpoint for on-demand heartbeats yet">
-            Request heartbeat
-          </button>
+          {profile.enrollment_reset ? (
+            <span className="config-source">Enrollment reset · waiting for the agent to enroll again</span>
+          ) : confirmingReset ? (
+            <>
+              <span className="config-source">Revoke this PC's agent token?</span>
+              <button className="btn-sm btn-outline" onClick={() => setConfirmingReset(false)} disabled={resetting}>
+                Keep
+              </button>
+              <button className="btn-sm btn-solid" onClick={handleResetEnrollment} disabled={resetting}>
+                {resetting ? "Resetting…" : "Reset enrollment"}
+              </button>
+            </>
+          ) : (
+            <button
+              className="btn-sm btn-outline"
+              onClick={() => setConfirmingReset(true)}
+              title="Revokes the agent's token so this PC, after a reinstall or rebuild, can enroll again"
+            >
+              Reset enrollment
+            </button>
+          )}
           <button
             className="btn-sm btn-solid"
             onClick={handleSaveAssignment}
@@ -334,7 +375,7 @@ export default function ProfileDetail() {
                 <span>
                   {tools.length} {tools.length === 1 ? "tool" : "tools"}
                 </span>
-                <span>Scan every 6 h</span>
+                <span>Scan every 20 min by default</span>
               </div>
             </>
           )}
@@ -390,7 +431,7 @@ export default function ProfileDetail() {
                 <span>
                   Showing {visibleEvents.length} of {events.length}
                 </span>
-                <span>Snippets stored redacted</span>
+                <span>Full snippets kept 90 days</span>
               </div>
             </>
           )}

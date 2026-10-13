@@ -219,7 +219,7 @@ export default function Profiles() {
               <span>
                 Showing {rows.length} of {endpoints.length}
               </span>
-              <span>Heartbeat interval 5 min</span>
+              <span>Heartbeat every 20 min by default</span>
             </div>
           </>
         )}

@@ -88,6 +88,9 @@ export async function changePassword(currentPassword, newPassword) {
     method: "POST",
     body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
   });
+  // The pre-change token is only good for this call; the server returns a
+  // fresh one that the rest of the API accepts.
+  if (body && body.access_token) setToken(body.access_token);
   setMustChangePassword(false);
   return body;
 }
@@ -101,6 +104,12 @@ export function getEndpoints(departmentId) {
 
 export function getEndpointDetail(endpointId) {
   return request(`/endpoints/${endpointId}`);
+}
+
+// Revokes the endpoint's agent token so the PC (reinstalled, rebuilt, or a
+// different machine reusing the name) can enroll again under this record.
+export function resetEndpointEnrollment(endpointId) {
+  return request(`/endpoints/${endpointId}/reset-enrollment`, { method: "POST" });
 }
 
 export function assignEndpointDepartment(endpointId, departmentId) {
