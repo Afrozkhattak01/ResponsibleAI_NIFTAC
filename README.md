@@ -65,8 +65,10 @@ cp .env.example .env
 ```
 
 Edit `.env` and set real values for `DB_PASSWORD`, `JWT_SECRET`, and
-`ENROLLMENT_KEY` (any long random strings for local use). Optionally set
-`INSIGHT_LLM_MODEL` to the model you pulled if it isn't `llama3.1:8b`.
+`ENROLLMENT_KEY` (any long random strings for local use). Set
+`INSIGHT_LLM_MODEL` to a model you have pulled (e.g. `INSIGHT_LLM_MODEL=hermes3:latest`)
+if it isn't `llama3.1:8b`; otherwise **Explain** and Insight bulletins return
+"Insight LLM is unavailable".
 
 ### 2. Start the backend
 
@@ -173,7 +175,7 @@ Once all services are running:
 4. Press **Enter** or click the **Send** button.
 5. Check the **PII Leakage Board** in the dashboard — the event should
    appear within seconds, showing the AI tool, severity, category, and
-   a redacted snippet.
+   the flagged text.
 
 ### Test 5 — PII leakage detection (API simulation)
 
@@ -249,7 +251,7 @@ Caddyfile             Reverse proxy config for production
 | Page | What it shows |
 |---|---|
 | **Endpoints** | Every machine running the agent — enrollment status, last heartbeat, agent version. Click an endpoint to see its discovery inventory and PII event history. |
-| **PII Leakage Board** | Live feed of flagged events with severity, category, AI tool, and redacted snippets. Filter by severity, category, or source. Export to CSV. |
+| **PII Leakage Board** | Live feed of flagged events with severity, category, AI tool, and the flagged text. Filter by severity, category, or source. Export to CSV. |
 | **System Discovery Board** | AI tools the agent found across the fleet, shown as a coverage matrix (tool vs. endpoint). |
 | **Insights** | LLM-generated periodic bulletins summarizing detection trends (requires Ollama on the backend). |
 | **Configuration** | Monitoring rules, personnel/project watchlists, structured ID patterns, departments, admin accounts, and audit log. |
@@ -264,9 +266,9 @@ Caddyfile             Reverse proxy config for production
   captured** — only browser-based AI chat is covered by real text capture
   today. Desktop capture would require per-IDE plugins or
   TLS-interception infrastructure, neither of which is built yet.
-- **Per-user installed apps may not appear in discovery** — the agent
-  scans the Windows Uninstall registry keys. Apps installed into
-  `%LOCALAPPDATA%\Programs` (e.g., Kiro, some Electron apps) or as
-  MSIX/AppX packages don't register there and won't be discovered.
+- **Some installed apps may not appear in discovery** — the agent scans the
+  Windows Uninstall registry keys (machine-wide and per-user). Per-user
+  installs that register there (e.g. Kiro) are found; MSIX/AppX (Microsoft
+  Store) packages and portable apps with no uninstall entry are not.
 - **mTLS is not implemented** — the system uses signed rotating bearer
   tokens instead (an intentional design choice).
